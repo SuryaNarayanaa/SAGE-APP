@@ -1,0 +1,80 @@
+[project]
+name = "sage-ai"
+version = "0.1.0"
+description = "SAGE AI Service - Multimodal Processing & RAG for Knowledge Graph"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # Core
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+    "python-dotenv>=1.0",
+    
+    # API
+    "fastapi>=0.109",
+    "uvicorn[standard]>=0.27",
+    "httpx>=0.26",
+    
+    # Document Processing
+    "pymupdf>=1.23",
+    "pymupdf4llm>=0.0.5",
+    "camelot-py[cv]>=0.11",
+    "pytesseract>=0.3",
+    "pillow>=10.0",
+    "opencv-python>=4.8",
+    
+    # Audio/Video
+    "openai-whisper>=20231117",
+    "moviepy>=1.0",
+    "yt-dlp>=2024.1",
+    "pydub>=0.25",
+    
+    # Web Scraping
+    "beautifulsoup4>=4.12",
+    "tavily-python>=0.3",
+    
+    # NLP & Embeddings
+    "sentence-transformers>=2.3",
+    "langchain>=0.1",
+    "langchain-community>=0.0.20",
+    "spacy>=3.7",
+    
+    # Graph Database
+    "neo4j>=5.15",
+    
+    # LLM
+    "ollama>=0.1",
+    
+    # Data Processing
+    "pandas>=2.1",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=4.1",
+    "ruff>=0.1",
+    "mypy>=1.8",
+]
+
+[project.scripts]
+sage-ai = "src.api.main:run"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

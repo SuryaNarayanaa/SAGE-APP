@@ -1,0 +1,288 @@
+"""
+Knowledge graph builder that orchestrates the construction of the graph.
+Coordinates entity extraction, chunk storage, and relationship creation.
+"""
+
+import asyncio
+from typing import Optional
+import logging
+import uuid
+
+from ..processing.chunking import Chunk, TextChunker, chunker
+from ..processing.embeddings import EmbeddingGenerator, embedding_generator
+from ..ingestion.connectors.base import ParserResult
+from .models import (
+    Entity,
+    ContentChunk,
+    SourceDocument,
+    Triple,
+    Relationship,
+    RelationType,
+    EntityType,
+)
+from .neo4j_client import Neo4jClient, neo4j_client
+from .entity_extractor import EntityExtractor, entity_extractor
+
+
+logger = logging.getLogger(__name__)
+
+
+class GraphBuilder:
+    """
+    Orchestrates the construction of the knowledge graph.
+    Handles chunking, embedding, entity extraction, and storage.
+    """
+
+    def __init__(
+        self,
+        neo4j: Neo4jClient = None,
+        chunker: TextChunker = None,
+        embedder: EmbeddingGenerator = None,
+        extractor: EntityExtractor = None,
+    ):
+        """
+        Initialize graph builder.
+
+        Args:
+            neo4j: Neo4j client instance
+            chunker: Text chunker instance
+            embedder: Embedding generator instance
+            extractor: Entity extractor instance
+        """
+        self.neo4j = neo4j or neo4j_client
+        self.chunker = chunker or globals()["chunker"]
+        self.embedder = embedder or embedding_generator
+        self.extractor = extractor or entity_extractor
+
+    async def build_from_parser_result(
+        self,
+        result: ParserResult,
+        document_id: str,
+        filename: str,
+        file_type: str,
+        convex_document_id: Optional[str] = None,
+        convex_storage_id: Optional[str] = None,
+        extract_entities: bool = True,
+    ) -> SourceDocument:
+        """
+        Build knowledge graph from a parser result.
+
+        Args:
+            result: Parsed content result
+            document_id: Unique document ID
+            filename: Original filename
+            file_type: File type
+            convex_document_id: Convex document reference
+            convex_storage_id: Convex storage reference
+            extract_entities: Whether to extract entities
+
+        Returns:
+            Created SourceDocument
+        """
+        logger.info(f"Building knowledge graph for: {filename}")
+
+        # Create source document
+        document = SourceDocument(
+            id=document_id,
+            filename=filename,
+            file_type=file_type,
+            convex_document_id=convex_document_id,
+            convex_storage_id=convex_storage_id,
+            title=result.metadata.get("title"),
+            author=result.metadata.get("author"),
+            page_count=result.metadata.get("page_count"),
+            duration=result.metadata.get("duration_seconds"),
+            url=result.metadata.get("url"),
+            status="processing",
+        )
+
+        await self.neo4j.create_document(document)
+
+        try:
+            # Process content into chunks
+            all_chunks = []
+
+            for content in result.contents:
+                chunks = self.chunker.chunk_text(
+                    text=content.content,
+                    source_id=content.source_path,
+                    document_id=document_id,
+                    page_number=content.page_number,
+                )
+
+                # Add timestamp info for audio/video
+                if content.timestamp_start is not None:
+                    for chunk in chunks:
+                        chunk.timestamp_start = content.timestamp_start
+                        chunk.timestamp_end = content.timestamp_end
+
+                all_chunks.extend(chunks)
+
+            logger.info(f"Created {len(all_chunks)} chunks")
+
+            # Generate embeddings
+            chunk_embeddings = await self.embedder.embed_chunks(all_chunks)
+
+            # Create ContentChunk objects
+            content_chunks = []
+            for chunk, embedding in chunk_embeddings:
+                content_chunk = ContentChunk(
+                    id=f"{document_id}_chunk_{chunk.chunk_index}",
+                    content=chunk.content,
+                    embedding=embedding,
+                    page_number=chunk.page_number,
+                    timestamp_start=chunk.timestamp_start,
+                    timestamp_end=chunk.timestamp_end,
+                    chunk_index=chunk.chunk_index,
+                    document_id=document_id,
+                    char_count=chunk.char_count,
+                    word_count=chunk.word_count,
+                )
+                content_chunks.append(content_chunk)
+
+            # Store chunks in Neo4j
+            await self.neo4j.create_chunks_batch(content_chunks)
+            logger.info(f"Stored {len(content_chunks)} chunks in Neo4j")
+
+            # Extract entities if enabled
+            entity_count = 0
+            if extract_entities:
+                texts = [chunk.content for chunk in content_chunks]
+                entities, triples = await self.extractor.extract_entities_batch(
+                    texts, source_document_id=document_id
+                )
+
+                if entities:
+                    await self.neo4j.create_entities_batch(entities)
+                    entity_count = len(entities)
+                    logger.info(f"Created {entity_count} entities")
+
+                    # Link entities to chunks
+                    for entity in entities:
+                        if entity.source_chunk_id:
+                            await self.neo4j.link_entity_to_chunk(
+                                entity.id, entity.source_chunk_id
+                            )
+
+                    # Create relationships from triples
+                    for triple in triples:
+                        await self._create_relationship_from_triple(triple, entities)
+
+            # Update document status
+            await self.neo4j.update_document_status(
+                document_id,
+                status="completed",
+                chunk_count=len(content_chunks),
+                entity_count=entity_count,
+            )
+
+            document.status = "completed"
+            document.chunk_count = len(content_chunks)
+            document.entity_count = entity_count
+
+            logger.info(f"Knowledge graph built for: {filename}")
+            return document
+
+        except Exception as e:
+            logger.exception(f"Error building knowledge graph: {e}")
+            await self.neo4j.update_document_status(document_id, status="failed")
+            raise
+
+    async def _create_relationship_from_triple(
+        self, triple: Triple, entities: list[Entity]
+    ) -> None:
+        """Create a relationship from a triple."""
+        # Find entity IDs
+        subject_id = None
+        object_id = None
+
+        for entity in entities:
+            if entity.name.lower() == triple.subject.lower():
+                subject_id = entity.id
+            if entity.name.lower() == triple.object.lower():
+                object_id = entity.id
+
+        if not subject_id or not object_id:
+            return
+
+        # Determine relationship type
+        relation_type = self._map_predicate_to_relation(triple.predicate)
+
+        relationship = Relationship(
+            source_id=subject_id,
+            target_id=object_id,
+            relation_type=relation_type,
+            description=triple.predicate,
+            source_chunk_id=triple.source_chunk_id,
+            confidence=triple.confidence,
+        )
+
+        await self.neo4j.create_relationship(relationship)
+
+    def _map_predicate_to_relation(self, predicate: str) -> RelationType:
+        """Map a predicate string to a RelationType."""
+        predicate_lower = predicate.lower()
+
+        mappings = {
+            "works for": RelationType.WORKS_FOR,
+            "employed by": RelationType.WORKS_FOR,
+            "located in": RelationType.LOCATED_IN,
+            "based in": RelationType.LOCATED_IN,
+            "part of": RelationType.PART_OF,
+            "belongs to": RelationType.PART_OF,
+            "created by": RelationType.CREATED_BY,
+            "authored by": RelationType.CREATED_BY,
+            "developed by": RelationType.CREATED_BY,
+            "refers to": RelationType.REFERS_TO,
+            "mentions": RelationType.MENTIONS,
+            "occurred on": RelationType.OCCURRED_ON,
+            "happened on": RelationType.OCCURRED_ON,
+        }
+
+        for key, relation in mappings.items():
+            if key in predicate_lower:
+                return relation
+
+        return RelationType.RELATED_TO
+
+    async def add_chunk_similarity_edges(
+        self, document_id: str, similarity_threshold: float = 0.8
+    ) -> int:
+        """
+        Create SIMILAR_TO relationships between similar chunks.
+
+        Args:
+            document_id: Document to process
+            similarity_threshold: Minimum similarity for edge creation
+
+        Returns:
+            Number of edges created
+        """
+        chunks = await self.neo4j.get_chunks_by_document(document_id)
+
+        if len(chunks) < 2:
+            return 0
+
+        edge_count = 0
+
+        for i, chunk1 in enumerate(chunks):
+            for chunk2 in chunks[i + 1 :]:
+                similarity = self.embedder.compute_similarity(
+                    chunk1.embedding, chunk2.embedding
+                )
+
+                if similarity >= similarity_threshold:
+                    relationship = Relationship(
+                        source_id=chunk1.id,
+                        target_id=chunk2.id,
+                        relation_type=RelationType.SIMILAR_TO,
+                        confidence=similarity,
+                    )
+                    await self.neo4j.create_relationship(relationship)
+                    edge_count += 1
+
+        return edge_count
+
+
+# Default instance
+graph_builder = GraphBuilder()

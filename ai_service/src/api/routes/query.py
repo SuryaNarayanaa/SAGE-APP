@@ -1,0 +1,356 @@
+"""
+Query API routes for search and answer generation.
+Handles RAG queries, search operations, and citation retrieval.
+"""
+
+from typing import Optional, List
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+import logging
+import json
+
+from ...retrieval.hybrid_retriever import hybrid_retriever, RetrievalSource
+from ...generation.synthesizer import synthesizer
+from ...knowledge_graph.neo4j_client import neo4j_client
+
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/query", tags=["query"])
+
+
+class QueryRequest(BaseModel):
+    """Request for RAG query."""
+
+    question: str = Field(..., description="User question")
+    document_ids: Optional[List[str]] = Field(
+        None, description="Filter to specific documents"
+    )
+    use_web_search: bool = Field(True, description="Include web search")
+    max_contexts: int = Field(10, description="Maximum context chunks to use")
+    stream: bool = Field(False, description="Stream the response")
+
+
+class SearchRequest(BaseModel):
+    """Request for search without answer generation."""
+
+    query: str = Field(..., description="Search query")
+    top_k: int = Field(10, description="Number of results")
+    search_type: str = Field(
+        "hybrid", description="Search type: vector, graph, web, or hybrid"
+    )
+    document_ids: Optional[List[str]] = Field(
+        None, description="Filter to specific documents"
+    )
+
+
+class EntitySearchRequest(BaseModel):
+    """Request for entity-based search."""
+
+    entity_name: str = Field(..., description="Entity name to search for")
+    include_related: bool = Field(True, description="Include related entities")
+
+
+class CitationResponse(BaseModel):
+    """Response with citation details."""
+
+    index: int
+    source_type: str
+    snippet: str
+    document_id: Optional[str]
+    chunk_id: Optional[str]
+    page_number: Optional[int]
+    timestamp_start: Optional[float]
+    timestamp_end: Optional[float]
+    url: Optional[str]
+
+
+class QueryResponse(BaseModel):
+    """Response from RAG query."""
+
+    question: str
+    answer: str
+    citations: List[CitationResponse]
+    confidence: float
+    web_answer: Optional[str]
+
+
+class SearchResultResponse(BaseModel):
+    """Response from search."""
+
+    query: str
+    results: List[dict]
+    total_count: int
+
+
+@router.post("/ask", response_model=QueryResponse)
+async def ask_question(request: QueryRequest):
+    """
+    Ask a question and get an answer with citations.
+
+    Uses hybrid retrieval (vector + graph + web) to find
+    relevant context, then generates an answer with LLM.
+    """
+    try:
+        # Perform hybrid search
+        search_result = await hybrid_retriever.search(
+            query=request.question,
+            use_vector=True,
+            use_graph=True,
+            use_web=request.use_web_search,
+            document_ids=request.document_ids,
+            top_k=request.max_contexts,
+        )
+
+        # Generate answer
+        answer = await synthesizer.synthesize(
+            question=request.question,
+            search_result=search_result,
+            max_contexts=request.max_contexts,
+        )
+
+        # Format response
+        return QueryResponse(
+            question=answer.question,
+            answer=answer.answer,
+            citations=[
+                CitationResponse(
+                    index=c.index,
+                    source_type=c.source_type,
+                    snippet=c.content_snippet,
+                    document_id=c.document_id,
+                    chunk_id=c.chunk_id,
+                    page_number=c.page_number,
+                    timestamp_start=c.timestamp_start,
+                    timestamp_end=c.timestamp_end,
+                    url=c.url,
+                )
+                for c in answer.citations
+            ],
+            confidence=answer.confidence,
+            web_answer=answer.web_answer,
+        )
+
+    except Exception as e:
+        logger.exception(f"Query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/ask-stream")
+async def ask_question_stream(request: QueryRequest):
+    """
+    Ask a question with streaming response.
+
+    Returns a stream of text chunks as they are generated.
+    """
+
+    async def generate():
+        try:
+            # Perform search
+            search_result = await hybrid_retriever.search(
+                query=request.question,
+                use_vector=True,
+                use_graph=True,
+                use_web=request.use_web_search,
+                document_ids=request.document_ids,
+                top_k=request.max_contexts,
+            )
+
+            # Stream answer
+            async for chunk in synthesizer.synthesize_streaming(
+                question=request.question,
+                search_result=search_result,
+                max_contexts=request.max_contexts,
+            ):
+                yield f"data: {json.dumps({'text': chunk})}\n\n"
+
+            yield "data: [DONE]\n\n"
+
+        except Exception as e:
+            logger.exception(f"Streaming query failed: {e}")
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+@router.post("/search", response_model=SearchResultResponse)
+async def search(request: SearchRequest):
+    """
+    Search for relevant content without generating an answer.
+
+    Returns raw search results for custom processing.
+    """
+    try:
+        if request.search_type == "hybrid":
+            result = await hybrid_retriever.search(
+                query=request.query,
+                document_ids=request.document_ids,
+                top_k=request.top_k,
+            )
+
+            results = [
+                {
+                    "content": ctx.content[:500],
+                    "source": ctx.source.value,
+                    "score": ctx.score,
+                    "document_id": ctx.document_id,
+                    "chunk_id": ctx.chunk_id,
+                    "page_number": ctx.page_number,
+                    "url": ctx.url,
+                }
+                for ctx in result.contexts
+            ]
+
+        elif request.search_type == "vector":
+            from ...retrieval.vector_search import vector_retriever
+
+            results_raw = await vector_retriever.search(
+                query=request.query,
+                top_k=request.top_k,
+                document_ids=request.document_ids,
+            )
+            results = [
+                {
+                    "content": r.chunk.content[:500],
+                    "score": r.score,
+                    "document_id": r.document_id,
+                    "chunk_id": r.chunk.id,
+                    "page_number": r.chunk.page_number,
+                }
+                for r in results_raw
+            ]
+
+        elif request.search_type == "graph":
+            from ...retrieval.graph_search import graph_retriever
+
+            result = await graph_retriever.search_by_entity(entity_name=request.query)
+            results = [
+                {
+                    "content": chunk.content[:500],
+                    "document_id": chunk.document_id,
+                    "chunk_id": chunk.id,
+                    "page_number": chunk.page_number,
+                }
+                for chunk in result.chunks[: request.top_k]
+            ]
+
+        elif request.search_type == "web":
+            from ...retrieval.web_search import web_retriever
+
+            result = await web_retriever.search(
+                query=request.query, max_results=request.top_k
+            )
+            results = [
+                {
+                    "title": r.title,
+                    "url": r.url,
+                    "content": r.content[:500],
+                    "score": r.score,
+                }
+                for r in result.results
+            ]
+
+        else:
+            raise HTTPException(
+                status_code=400, detail=f"Unknown search type: {request.search_type}"
+            )
+
+        return SearchResultResponse(
+            query=request.query, results=results, total_count=len(results)
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Search failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/entity-search")
+async def entity_search(request: EntitySearchRequest):
+    """
+    Search based on entity relationships.
+
+    Finds content related to a specific entity using
+    the knowledge graph.
+    """
+    try:
+        from ...retrieval.graph_search import graph_retriever
+
+        result = await graph_retriever.search_by_entity(
+            entity_name=request.entity_name, include_related=request.include_related
+        )
+
+        return {
+            "entity": request.entity_name,
+            "chunks": [
+                {
+                    "id": chunk.id,
+                    "content": chunk.content[:500],
+                    "document_id": chunk.document_id,
+                    "page_number": chunk.page_number,
+                }
+                for chunk in result.chunks
+            ],
+            "related_entities": [
+                {"id": entity.id, "name": entity.name, "type": entity.entity_type.value}
+                for entity in result.entities
+            ],
+            "context": result.query_context,
+        }
+
+    except Exception as e:
+        logger.exception(f"Entity search failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/citation/{chunk_id}")
+async def get_citation_context(chunk_id: str):
+    """
+    Get full context for a citation.
+
+    Returns the chunk content plus adjacent chunks
+    and related entities for the citation modal.
+    """
+    try:
+        context = await neo4j_client.get_chunk_context(
+            chunk_id=chunk_id, include_adjacent=True, include_entities=True
+        )
+
+        if not context["chunk"]:
+            raise HTTPException(status_code=404, detail="Chunk not found")
+
+        return {
+            "chunk": {
+                "id": context["chunk"].id,
+                "content": context["chunk"].content,
+                "page_number": context["chunk"].page_number,
+                "timestamp_start": context["chunk"].timestamp_start,
+                "timestamp_end": context["chunk"].timestamp_end,
+            },
+            "document": {
+                "id": context["document"].id,
+                "filename": context["document"].filename,
+                "file_type": context["document"].file_type,
+            }
+            if context["document"]
+            else None,
+            "adjacent_chunks": [
+                {"id": c.id, "content": c.content[:200], "chunk_index": c.chunk_index}
+                for c in context["adjacent_chunks"]
+            ],
+            "entities": [
+                {"id": e.id, "name": e.name, "type": e.entity_type.value}
+                for e in context["entities"]
+            ],
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Citation context failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

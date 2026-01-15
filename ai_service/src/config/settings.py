@@ -1,0 +1,108 @@
+"""
+Configuration settings for SAGE AI Service.
+Uses Pydantic settings for environment variable management.
+"""
+
+from pathlib import Path
+from functools import lru_cache
+from pydantic_settings import BaseSettings
+from pydantic import Field
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    # Neo4j Configuration
+    neo4j_uri: str = Field(
+        default="bolt://localhost:7687", description="Neo4j connection URI"
+    )
+    neo4j_user: str = Field(default="neo4j", description="Neo4j username")
+    neo4j_password: str = Field(default="password", description="Neo4j password")
+    neo4j_database: str = Field(default="neo4j", description="Neo4j database name")
+
+    # Ollama LLM Configuration
+    ollama_host: str = Field(
+        default="http://localhost:11434", description="Ollama server URL"
+    )
+    ollama_model: str = Field(
+        default="llama3", description="Default Ollama model for generation"
+    )
+    ollama_embed_model: str = Field(
+        default="nomic-embed-text", description="Ollama model for embeddings"
+    )
+
+    # Sentence Transformers Embedding Model
+    embedding_model: str = Field(
+        default="all-MiniLM-L6-v2", description="Sentence transformer model"
+    )
+    embedding_dimensions: int = Field(
+        default=384, description="Embedding vector dimensions"
+    )
+
+    # Tavily Web Search
+    tavily_api_key: str = Field(default="", description="Tavily API key for web search")
+
+    # Convex Backend Configuration
+    convex_url: str = Field(
+        default="http://localhost:3210", description="Convex backend URL"
+    )
+    convex_deploy_key: str = Field(default="", description="Convex deployment key")
+
+    # File Storage Paths
+    upload_dir: Path = Field(
+        default=Path("data/uploads"), description="Directory for uploaded files"
+    )
+    processed_dir: Path = Field(
+        default=Path("data/processed"), description="Directory for processed files"
+    )
+    temp_dir: Path = Field(
+        default=Path("data/temp"), description="Directory for temporary files"
+    )
+
+    # Chunking Configuration
+    chunk_size: int = Field(default=1000, description="Target chunk size in characters")
+    chunk_overlap: int = Field(default=200, description="Overlap between chunks")
+    min_chunk_size: int = Field(default=100, description="Minimum chunk size")
+
+    # API Configuration
+    api_host: str = Field(default="0.0.0.0", description="API server host")
+    api_port: int = Field(default=8000, description="API server port")
+    api_debug: bool = Field(default=False, description="Enable debug mode")
+    api_workers: int = Field(default=1, description="Number of API workers")
+
+    # Processing Configuration
+    max_file_size_mb: int = Field(default=100, description="Maximum file size in MB")
+    whisper_model: str = Field(
+        default="base",
+        description="Whisper model size (tiny, base, small, medium, large)",
+    )
+
+    # Retrieval Configuration
+    vector_search_top_k: int = Field(
+        default=10, description="Number of results for vector search"
+    )
+    graph_search_depth: int = Field(default=2, description="Depth for graph traversal")
+    hybrid_weight_vector: float = Field(
+        default=0.5, description="Weight for vector search in hybrid"
+    )
+    hybrid_weight_graph: float = Field(
+        default=0.3, description="Weight for graph search in hybrid"
+    )
+    hybrid_weight_web: float = Field(
+        default=0.2, description="Weight for web search in hybrid"
+    )
+
+    class Config:
+        env_file = ".env"
+        env_file_encoding = "utf-8"
+        case_sensitive = False
+
+
+@lru_cache()
+def get_settings() -> Settings:
+    """Get cached settings instance."""
+    return Settings()
+
+
+# Convenience function for accessing settings
+settings = get_settings()

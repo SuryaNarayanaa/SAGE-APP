@@ -1,0 +1,500 @@
+"""
+Neo4j client for knowledge graph operations.
+Handles connection, CRUD operations, and vector search.
+"""
+
+import asyncio
+from typing import Optional, Any
+from contextlib import asynccontextmanager
+import logging
+
+from neo4j import AsyncGraphDatabase, AsyncDriver, AsyncSession
+from neo4j.exceptions import ServiceUnavailable, AuthError
+
+from ..config.settings import settings
+from .models import (
+    Entity,
+    Relationship,
+    ContentChunk,
+    SourceDocument,
+    EntityType,
+    RelationType,
+    GraphQueryResult,
+)
+
+
+logger = logging.getLogger(__name__)
+
+
+class Neo4jClient:
+    """
+    Async Neo4j client for knowledge graph operations.
+    Manages connections and provides CRUD operations.
+    """
+
+    def __init__(
+        self,
+        uri: str = None,
+        user: str = None,
+        password: str = None,
+        database: str = None,
+    ):
+        """
+        Initialize Neo4j client.
+
+        Args:
+            uri: Neo4j connection URI
+            user: Neo4j username
+            password: Neo4j password
+            database: Database name
+        """
+        self.uri = uri or settings.neo4j_uri
+        self.user = user or settings.neo4j_user
+        self.password = password or settings.neo4j_password
+        self.database = database or settings.neo4j_database
+        self._driver: Optional[AsyncDriver] = None
+
+    async def connect(self) -> None:
+        """Establish connection to Neo4j."""
+        try:
+            self._driver = AsyncGraphDatabase.driver(
+                self.uri, auth=(self.user, self.password)
+            )
+            # Verify connectivity
+            await self._driver.verify_connectivity()
+            logger.info(f"Connected to Neo4j at {self.uri}")
+        except AuthError as e:
+            logger.error(f"Neo4j authentication failed: {e}")
+            raise
+        except ServiceUnavailable as e:
+            logger.error(f"Neo4j service unavailable: {e}")
+            raise
+
+    async def close(self) -> None:
+        """Close the Neo4j connection."""
+        if self._driver:
+            await self._driver.close()
+            self._driver = None
+            logger.info("Neo4j connection closed")
+
+    @asynccontextmanager
+    async def session(self):
+        """Get a Neo4j session."""
+        if not self._driver:
+            await self.connect()
+
+        session = self._driver.session(database=self.database)
+        try:
+            yield session
+        finally:
+            await session.close()
+
+    async def initialize_schema(self) -> None:
+        """Create constraints and indexes in Neo4j."""
+        async with self.session() as session:
+            # Constraints for unique IDs
+            constraints = [
+                "CREATE CONSTRAINT source_document_id IF NOT EXISTS FOR (d:SourceDocument) REQUIRE d.id IS UNIQUE",
+                "CREATE CONSTRAINT content_chunk_id IF NOT EXISTS FOR (c:ContentChunk) REQUIRE c.id IS UNIQUE",
+                "CREATE CONSTRAINT entity_id IF NOT EXISTS FOR (e:Entity) REQUIRE e.id IS UNIQUE",
+            ]
+
+            for constraint in constraints:
+                await session.run(constraint)
+
+            # Vector index for semantic search
+            vector_index = """
+            CREATE VECTOR INDEX chunk_embeddings IF NOT EXISTS
+            FOR (c:ContentChunk) ON c.embedding
+            OPTIONS {indexConfig: {
+                `vector.dimensions`: $dimensions,
+                `vector.similarity_function`: 'cosine'
+            }}
+            """
+            await session.run(vector_index, dimensions=settings.embedding_dimensions)
+
+            # Fulltext index for keyword search
+            fulltext_index = """
+            CREATE FULLTEXT INDEX chunk_content IF NOT EXISTS
+            FOR (c:ContentChunk) ON EACH [c.content]
+            """
+            await session.run(fulltext_index)
+
+            logger.info("Neo4j schema initialized")
+
+    # ==================== Document Operations ====================
+
+    async def create_document(self, document: SourceDocument) -> SourceDocument:
+        """Create a source document node."""
+        query = """
+        CREATE (d:SourceDocument {
+            id: $id,
+            filename: $filename,
+            file_type: $file_type,
+            convex_document_id: $convex_document_id,
+            convex_storage_id: $convex_storage_id,
+            title: $title,
+            author: $author,
+            description: $description,
+            page_count: $page_count,
+            duration: $duration,
+            url: $url,
+            status: $status,
+            chunk_count: $chunk_count,
+            entity_count: $entity_count,
+            created_at: datetime()
+        })
+        RETURN d
+        """
+        async with self.session() as session:
+            await session.run(
+                query, **document.model_dump(exclude={"created_at", "processed_at"})
+            )
+        return document
+
+    async def get_document(self, document_id: str) -> Optional[SourceDocument]:
+        """Get a document by ID."""
+        query = "MATCH (d:SourceDocument {id: $id}) RETURN d"
+        async with self.session() as session:
+            result = await session.run(query, id=document_id)
+            record = await result.single()
+            if record:
+                return SourceDocument(**dict(record["d"]))
+        return None
+
+    async def update_document_status(
+        self, document_id: str, status: str, **kwargs
+    ) -> None:
+        """Update document processing status."""
+        set_clauses = ["d.status = $status", "d.processed_at = datetime()"]
+        params = {"id": document_id, "status": status}
+
+        for key, value in kwargs.items():
+            set_clauses.append(f"d.{key} = ${key}")
+            params[key] = value
+
+        query = f"MATCH (d:SourceDocument {{id: $id}}) SET {', '.join(set_clauses)}"
+        async with self.session() as session:
+            await session.run(query, **params)
+
+    # ==================== Chunk Operations ====================
+
+    async def create_chunk(self, chunk: ContentChunk) -> ContentChunk:
+        """Create a content chunk node."""
+        query = """
+        MATCH (d:SourceDocument {id: $document_id})
+        CREATE (c:ContentChunk {
+            id: $id,
+            content: $content,
+            embedding: $embedding,
+            page_number: $page_number,
+            timestamp_start: $timestamp_start,
+            timestamp_end: $timestamp_end,
+            chunk_index: $chunk_index,
+            document_id: $document_id,
+            convex_chunk_id: $convex_chunk_id,
+            char_count: $char_count,
+            word_count: $word_count,
+            created_at: datetime()
+        })
+        CREATE (d)-[:HAS_CHUNK]->(c)
+        RETURN c
+        """
+        async with self.session() as session:
+            await session.run(query, **chunk.model_dump(exclude={"created_at"}))
+        return chunk
+
+    async def create_chunks_batch(
+        self, chunks: list[ContentChunk]
+    ) -> list[ContentChunk]:
+        """Create multiple chunks in a single transaction."""
+        query = """
+        UNWIND $chunks AS chunk
+        MATCH (d:SourceDocument {id: chunk.document_id})
+        CREATE (c:ContentChunk {
+            id: chunk.id,
+            content: chunk.content,
+            embedding: chunk.embedding,
+            page_number: chunk.page_number,
+            timestamp_start: chunk.timestamp_start,
+            timestamp_end: chunk.timestamp_end,
+            chunk_index: chunk.chunk_index,
+            document_id: chunk.document_id,
+            convex_chunk_id: chunk.convex_chunk_id,
+            char_count: chunk.char_count,
+            word_count: chunk.word_count,
+            created_at: datetime()
+        })
+        CREATE (d)-[:HAS_CHUNK]->(c)
+        """
+        async with self.session() as session:
+            chunks_data = [c.model_dump(exclude={"created_at"}) for c in chunks]
+            await session.run(query, chunks=chunks_data)
+        return chunks
+
+    async def get_chunks_by_document(self, document_id: str) -> list[ContentChunk]:
+        """Get all chunks for a document."""
+        query = """
+        MATCH (d:SourceDocument {id: $document_id})-[:HAS_CHUNK]->(c:ContentChunk)
+        RETURN c ORDER BY c.chunk_index
+        """
+        async with self.session() as session:
+            result = await session.run(query, document_id=document_id)
+            chunks = []
+            async for record in result:
+                chunks.append(ContentChunk(**dict(record["c"])))
+            return chunks
+
+    # ==================== Entity Operations ====================
+
+    async def create_entity(self, entity: Entity) -> Entity:
+        """Create an entity node."""
+        query = """
+        MERGE (e:Entity {id: $id})
+        SET e.name = $name,
+            e.entity_type = $entity_type,
+            e.description = $description,
+            e.aliases = $aliases,
+            e.properties = $properties,
+            e.source_document_id = $source_document_id,
+            e.source_chunk_id = $source_chunk_id,
+            e.confidence = $confidence,
+            e.updated_at = datetime()
+        ON CREATE SET e.created_at = datetime()
+        RETURN e
+        """
+        async with self.session() as session:
+            entity_data = entity.model_dump(exclude={"created_at", "updated_at"})
+            entity_data["entity_type"] = entity.entity_type.value
+            entity_data["properties"] = str(
+                entity.properties
+            )  # Convert dict to string for Neo4j
+            await session.run(query, **entity_data)
+        return entity
+
+    async def create_entities_batch(self, entities: list[Entity]) -> list[Entity]:
+        """Create multiple entities in a single transaction."""
+        query = """
+        UNWIND $entities AS entity
+        MERGE (e:Entity {id: entity.id})
+        SET e.name = entity.name,
+            e.entity_type = entity.entity_type,
+            e.description = entity.description,
+            e.aliases = entity.aliases,
+            e.confidence = entity.confidence,
+            e.source_document_id = entity.source_document_id,
+            e.source_chunk_id = entity.source_chunk_id,
+            e.updated_at = datetime()
+        ON CREATE SET e.created_at = datetime()
+        """
+        async with self.session() as session:
+            entities_data = []
+            for e in entities:
+                data = e.model_dump(exclude={"created_at", "updated_at", "properties"})
+                data["entity_type"] = e.entity_type.value
+                entities_data.append(data)
+            await session.run(query, entities=entities_data)
+        return entities
+
+    async def link_entity_to_chunk(self, entity_id: str, chunk_id: str) -> None:
+        """Create MENTIONS relationship between chunk and entity."""
+        query = """
+        MATCH (c:ContentChunk {id: $chunk_id})
+        MATCH (e:Entity {id: $entity_id})
+        MERGE (c)-[:MENTIONS]->(e)
+        """
+        async with self.session() as session:
+            await session.run(query, chunk_id=chunk_id, entity_id=entity_id)
+
+    # ==================== Relationship Operations ====================
+
+    async def create_relationship(self, relationship: Relationship) -> Relationship:
+        """Create a relationship between two entities."""
+        query = f"""
+        MATCH (source:Entity {{id: $source_id}})
+        MATCH (target:Entity {{id: $target_id}})
+        MERGE (source)-[r:{relationship.relation_type.value}]->(target)
+        SET r.description = $description,
+            r.confidence = $confidence,
+            r.source_chunk_id = $source_chunk_id
+        RETURN r
+        """
+        async with self.session() as session:
+            await session.run(
+                query,
+                source_id=relationship.source_id,
+                target_id=relationship.target_id,
+                description=relationship.description,
+                confidence=relationship.confidence,
+                source_chunk_id=relationship.source_chunk_id,
+            )
+        return relationship
+
+    # ==================== Vector Search ====================
+
+    async def vector_search(
+        self, query_embedding: list[float], top_k: int = 10, min_score: float = 0.5
+    ) -> list[tuple[ContentChunk, float]]:
+        """
+        Perform vector similarity search on chunks.
+
+        Args:
+            query_embedding: Query vector
+            top_k: Number of results
+            min_score: Minimum similarity score
+
+        Returns:
+            List of (chunk, score) tuples
+        """
+        query = """
+        CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $embedding)
+        YIELD node, score
+        WHERE score >= $min_score
+        RETURN node, score
+        ORDER BY score DESC
+        """
+        async with self.session() as session:
+            result = await session.run(
+                query, embedding=query_embedding, top_k=top_k, min_score=min_score
+            )
+            results = []
+            async for record in result:
+                chunk = ContentChunk(**dict(record["node"]))
+                score = record["score"]
+                results.append((chunk, score))
+            return results
+
+    # ==================== Graph Traversal ====================
+
+    async def get_related_entities(
+        self, entity_id: str, max_depth: int = 2, limit: int = 50
+    ) -> GraphQueryResult:
+        """
+        Get entities related to a given entity.
+
+        Args:
+            entity_id: Starting entity ID
+            max_depth: Maximum traversal depth
+            limit: Maximum number of results
+
+        Returns:
+            GraphQueryResult with related nodes and relationships
+        """
+        query = f"""
+        MATCH path = (start:Entity {{id: $entity_id}})-[r*1..{max_depth}]-(related:Entity)
+        WITH start, related, relationships(path) AS rels
+        LIMIT $limit
+        RETURN DISTINCT start, related, rels
+        """
+        async with self.session() as session:
+            result = await session.run(query, entity_id=entity_id, limit=limit)
+
+            nodes = []
+            relationships = []
+            seen_ids = set()
+
+            async for record in result:
+                for entity in [record["start"], record["related"]]:
+                    if entity["id"] not in seen_ids:
+                        nodes.append(Entity(**dict(entity)))
+                        seen_ids.add(entity["id"])
+
+            return GraphQueryResult(nodes=nodes, relationships=relationships)
+
+    async def get_chunk_context(
+        self,
+        chunk_id: str,
+        include_adjacent: bool = True,
+        include_entities: bool = True,
+    ) -> dict:
+        """
+        Get full context for a chunk including related information.
+
+        Args:
+            chunk_id: Chunk ID
+            include_adjacent: Include adjacent chunks
+            include_entities: Include mentioned entities
+
+        Returns:
+            Context dictionary
+        """
+        context = {
+            "chunk": None,
+            "document": None,
+            "adjacent_chunks": [],
+            "entities": [],
+        }
+
+        # Get chunk and document
+        query = """
+        MATCH (d:SourceDocument)-[:HAS_CHUNK]->(c:ContentChunk {id: $chunk_id})
+        RETURN c, d
+        """
+        async with self.session() as session:
+            result = await session.run(query, chunk_id=chunk_id)
+            record = await result.single()
+            if record:
+                context["chunk"] = ContentChunk(**dict(record["c"]))
+                context["document"] = SourceDocument(**dict(record["d"]))
+
+            if include_adjacent and context["chunk"]:
+                # Get adjacent chunks
+                adj_query = """
+                MATCH (d:SourceDocument {id: $doc_id})-[:HAS_CHUNK]->(c:ContentChunk)
+                WHERE c.chunk_index IN [$prev_idx, $next_idx]
+                RETURN c ORDER BY c.chunk_index
+                """
+                adj_result = await session.run(
+                    adj_query,
+                    doc_id=context["chunk"].document_id,
+                    prev_idx=context["chunk"].chunk_index - 1,
+                    next_idx=context["chunk"].chunk_index + 1,
+                )
+                async for adj_record in adj_result:
+                    context["adjacent_chunks"].append(
+                        ContentChunk(**dict(adj_record["c"]))
+                    )
+
+            if include_entities:
+                # Get mentioned entities
+                ent_query = """
+                MATCH (c:ContentChunk {id: $chunk_id})-[:MENTIONS]->(e:Entity)
+                RETURN e
+                """
+                ent_result = await session.run(ent_query, chunk_id=chunk_id)
+                async for ent_record in ent_result:
+                    context["entities"].append(Entity(**dict(ent_record["e"])))
+
+        return context
+
+    async def fulltext_search(
+        self, query_text: str, limit: int = 10
+    ) -> list[tuple[ContentChunk, float]]:
+        """
+        Perform fulltext search on chunk content.
+
+        Args:
+            query_text: Search query
+            limit: Maximum results
+
+        Returns:
+            List of (chunk, score) tuples
+        """
+        query = """
+        CALL db.index.fulltext.queryNodes('chunk_content', $query_text)
+        YIELD node, score
+        RETURN node, score
+        LIMIT $limit
+        """
+        async with self.session() as session:
+            result = await session.run(query, query_text=query_text, limit=limit)
+            results = []
+            async for record in result:
+                chunk = ContentChunk(**dict(record["node"]))
+                score = record["score"]
+                results.append((chunk, score))
+            return results
+
+
+# Singleton instance
+neo4j_client = Neo4jClient()

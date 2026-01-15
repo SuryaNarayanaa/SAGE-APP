@@ -1,0 +1,287 @@
+"""
+Hybrid retriever that combines multiple retrieval strategies.
+Merges results from vector, graph, and web search.
+"""
+
+from typing import Optional
+from dataclasses import dataclass, field
+import logging
+from enum import Enum
+
+from ..knowledge_graph.models import ContentChunk, Entity
+from ..config.settings import settings
+from .vector_search import VectorSearchRetriever, VectorSearchResult, vector_retriever
+from .graph_search import GraphSearchRetriever, GraphSearchResult, graph_retriever
+from .web_search import WebSearchRetriever, WebSearchResponse, web_retriever
+
+
+logger = logging.getLogger(__name__)
+
+
+class RetrievalSource(str, Enum):
+    """Source of retrieved content."""
+
+    VECTOR = "vector"
+    GRAPH = "graph"
+    WEB = "web"
+
+
+@dataclass
+class RetrievedContext:
+    """A piece of retrieved context with source attribution."""
+
+    content: str
+    source: RetrievalSource
+    score: float
+    metadata: dict = field(default_factory=dict)
+
+    # Citation information
+    document_id: Optional[str] = None
+    chunk_id: Optional[str] = None
+    page_number: Optional[int] = None
+    timestamp_start: Optional[float] = None
+    timestamp_end: Optional[float] = None
+    url: Optional[str] = None
+
+
+@dataclass
+class HybridSearchResult:
+    """Combined result from hybrid retrieval."""
+
+    query: str
+    contexts: list[RetrievedContext] = field(default_factory=list)
+    entities: list[Entity] = field(default_factory=list)
+    web_answer: Optional[str] = None
+
+    @property
+    def total_contexts(self) -> int:
+        return len(self.contexts)
+
+    def get_contexts_by_source(self, source: RetrievalSource) -> list[RetrievedContext]:
+        return [c for c in self.contexts if c.source == source]
+
+    def get_combined_text(self, max_contexts: int = 10) -> str:
+        """Get combined text from top contexts for LLM."""
+        texts = []
+        for i, ctx in enumerate(self.contexts[:max_contexts]):
+            source_info = f"[{i + 1}] ({ctx.source.value})"
+            if ctx.page_number:
+                source_info += f" Page {ctx.page_number}"
+            if ctx.url:
+                source_info += f" {ctx.url}"
+            texts.append(f"{source_info}:\n{ctx.content}")
+        return "\n\n".join(texts)
+
+
+class HybridRetriever:
+    """
+    Combines multiple retrieval strategies for comprehensive search.
+    Merges and ranks results from vector, graph, and web search.
+    """
+
+    def __init__(
+        self,
+        vector_retriever: VectorSearchRetriever = None,
+        graph_retriever: GraphSearchRetriever = None,
+        web_retriever: WebSearchRetriever = None,
+        vector_weight: float = None,
+        graph_weight: float = None,
+        web_weight: float = None,
+    ):
+        """
+        Initialize hybrid retriever.
+
+        Args:
+            vector_retriever: Vector search instance
+            graph_retriever: Graph search instance
+            web_retriever: Web search instance
+            vector_weight: Weight for vector results
+            graph_weight: Weight for graph results
+            web_weight: Weight for web results
+        """
+        self.vector = vector_retriever or globals()["vector_retriever"]
+        self.graph = graph_retriever or globals()["graph_retriever"]
+        self.web = web_retriever or globals()["web_retriever"]
+
+        self.vector_weight = vector_weight or settings.hybrid_weight_vector
+        self.graph_weight = graph_weight or settings.hybrid_weight_graph
+        self.web_weight = web_weight or settings.hybrid_weight_web
+
+    async def search(
+        self,
+        query: str,
+        use_vector: bool = True,
+        use_graph: bool = True,
+        use_web: bool = True,
+        entity_hints: Optional[list[str]] = None,
+        document_ids: Optional[list[str]] = None,
+        top_k: int = 10,
+    ) -> HybridSearchResult:
+        """
+        Perform hybrid search across all sources.
+
+        Args:
+            query: Search query
+            use_vector: Enable vector search
+            use_graph: Enable graph search
+            use_web: Enable web search
+            entity_hints: Known entities to focus graph search
+            document_ids: Filter to specific documents
+            top_k: Total results to return
+
+        Returns:
+            HybridSearchResult with merged results
+        """
+        result = HybridSearchResult(query=query)
+        all_contexts = []
+
+        # Vector search
+        if use_vector:
+            try:
+                vector_results = await self.vector.search(
+                    query=query, top_k=top_k, document_ids=document_ids
+                )
+
+                for vr in vector_results:
+                    ctx = RetrievedContext(
+                        content=vr.chunk.content,
+                        source=RetrievalSource.VECTOR,
+                        score=vr.score * self.vector_weight,
+                        document_id=vr.document_id,
+                        chunk_id=vr.chunk.id,
+                        page_number=vr.chunk.page_number,
+                        timestamp_start=vr.chunk.timestamp_start,
+                        timestamp_end=vr.chunk.timestamp_end,
+                        metadata={"original_score": vr.score},
+                    )
+                    all_contexts.append(ctx)
+            except Exception as e:
+                logger.error(f"Vector search failed: {e}")
+
+        # Graph search
+        if use_graph:
+            try:
+                # Use entity hints if provided, otherwise extract from query
+                entities_to_search = entity_hints or [query]
+
+                for entity in entities_to_search[:3]:  # Limit entity searches
+                    graph_results = await self.graph.search_by_entity(
+                        entity_name=entity, include_related=True
+                    )
+
+                    for chunk in graph_results.chunks:
+                        ctx = RetrievedContext(
+                            content=chunk.content,
+                            source=RetrievalSource.GRAPH,
+                            score=0.7
+                            * self.graph_weight,  # Base score for graph results
+                            document_id=chunk.document_id,
+                            chunk_id=chunk.id,
+                            page_number=chunk.page_number,
+                            timestamp_start=chunk.timestamp_start,
+                            timestamp_end=chunk.timestamp_end,
+                            metadata={"entity": entity},
+                        )
+                        all_contexts.append(ctx)
+
+                    result.entities.extend(graph_results.entities)
+            except Exception as e:
+                logger.error(f"Graph search failed: {e}")
+
+        # Web search
+        if use_web and self.web.is_configured:
+            try:
+                web_results = await self.web.search(
+                    query=query, max_results=5, include_answer=True
+                )
+
+                result.web_answer = web_results.answer
+
+                for wr in web_results.results:
+                    ctx = RetrievedContext(
+                        content=wr.content,
+                        source=RetrievalSource.WEB,
+                        score=wr.score * self.web_weight
+                        if wr.score
+                        else 0.5 * self.web_weight,
+                        url=wr.url,
+                        metadata={
+                            "title": wr.title,
+                            "published_date": wr.published_date,
+                        },
+                    )
+                    all_contexts.append(ctx)
+            except Exception as e:
+                logger.error(f"Web search failed: {e}")
+
+        # Deduplicate and rank
+        result.contexts = self._deduplicate_and_rank(all_contexts, top_k)
+
+        # Deduplicate entities
+        unique_entities = {e.id: e for e in result.entities}
+        result.entities = list(unique_entities.values())
+
+        logger.info(
+            f"Hybrid search completed: {len(result.contexts)} contexts, "
+            f"{len(result.entities)} entities"
+        )
+
+        return result
+
+    def _deduplicate_and_rank(
+        self, contexts: list[RetrievedContext], top_k: int
+    ) -> list[RetrievedContext]:
+        """
+        Deduplicate and rank contexts by score.
+
+        Args:
+            contexts: All retrieved contexts
+            top_k: Number to return
+
+        Returns:
+            Ranked and deduplicated contexts
+        """
+        # Simple deduplication by content similarity
+        seen_content = set()
+        unique_contexts = []
+
+        for ctx in contexts:
+            # Use first 100 chars as fingerprint
+            fingerprint = ctx.content[:100].lower().strip()
+            if fingerprint not in seen_content:
+                seen_content.add(fingerprint)
+                unique_contexts.append(ctx)
+
+        # Sort by score descending
+        unique_contexts.sort(key=lambda x: x.score, reverse=True)
+
+        return unique_contexts[:top_k]
+
+    async def search_with_reranking(
+        self, query: str, top_k: int = 10, rerank_top_n: int = 20
+    ) -> HybridSearchResult:
+        """
+        Search with reranking of initial results.
+
+        Args:
+            query: Search query
+            top_k: Final results to return
+            rerank_top_n: Initial results to consider
+
+        Returns:
+            Reranked search results
+        """
+        # Get initial results
+        initial = await self.search(query, top_k=rerank_top_n)
+
+        if len(initial.contexts) <= top_k:
+            return initial
+
+        # TODO: Implement cross-encoder reranking
+        # For now, just return top_k
+        initial.contexts = initial.contexts[:top_k]
+        return initial
+
+
+# Default instance
+hybrid_retriever = HybridRetriever()
