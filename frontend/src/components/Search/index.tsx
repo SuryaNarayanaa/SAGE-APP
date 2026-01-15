@@ -4,14 +4,14 @@ import {
   FileText, 
   MessageSquare, 
   Activity, 
-  Filter, 
   ChevronRight,
   ExternalLink,
   Calendar,
   User,
-  Hash
+  Hash,
+  Database
 } from "lucide-react"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -169,9 +169,9 @@ export function GlobalSearch() {
         )}
       </div>
 
-      <div className="py-12 text-center space-y-4 border-t border-dashed">
+      <div className="py-12 text-center space-y-4 border-t border-dashed border-border/40">
          <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-sidebar-accent/30 text-muted-foreground">
-            <Search className="w-6 h-6" />
+            <Database className="w-6 h-6" />
          </div>
          <div>
             <p className="text-sm font-medium">End of results</p>

@@ -3,22 +3,38 @@ SAGE AI Service - FastAPI Application Entry Point.
 
 This is the main entry point for the Python AI service.
 It provides endpoints for document ingestion, RAG queries,
-and knowledge graph operations.
+knowledge graph operations, conversation management, and more.
 """
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from prometheus_fastapi_instrumentator import Instrumentator
 import logging
 import sys
+import asyncio
 
 from ..config.settings import settings
 from ..knowledge_graph.neo4j_client import neo4j_client
+from ..services.convex_client import convex_client
+from ..utils.cache import cache_manager
+from ..middleware.rate_limit import (
+    RateLimitMiddleware,
+    RequestLoggingMiddleware,
+    RequestValidationMiddleware,
+    rate_limiter,
+)
+
+# Import all routers
 from .routes.ingest import router as ingest_router
 from .routes.query import router as query_router
+from .routes.graph import router as graph_router
+from .routes.batch import router as batch_router
+from .routes.notifications import router as notifications_router
 
 
-# Configure logging
+# Configure structured logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -27,33 +43,84 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+async def check_ollama_connection() -> bool:
+    """Check if Ollama is available."""
+    try:
+        from ..generation.llm_client import llm_client
+
+        return await llm_client.is_available()
+    except Exception:
+        return False
+
+
+async def preload_models():
+    """Preload models for faster cold starts."""
+    try:
+        logger.info("Preloading embedding model...")
+        from ..processing.embeddings import embedding_generator
+
+        _ = embedding_generator.model  # Triggers lazy load
+        logger.info("Embedding model loaded")
+    except Exception as e:
+        logger.warning(f"Model preloading failed: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
-    # Startup
+    # ==================== STARTUP ====================
+    logger.info("=" * 50)
     logger.info("Starting SAGE AI Service...")
+    logger.info("=" * 50)
 
     # Connect to Neo4j
+    neo4j_connected = False
     try:
         await neo4j_client.connect()
         await neo4j_client.initialize_schema()
-        logger.info("Neo4j connection established")
+        neo4j_connected = True
+        logger.info("✓ Neo4j connection established")
     except Exception as e:
-        logger.error(f"Failed to connect to Neo4j: {e}")
-        # Continue anyway - some endpoints may work without Neo4j
+        logger.warning(f"✗ Neo4j connection failed: {e}")
+
+    # Check Ollama connection
+    ollama_available = await check_ollama_connection()
+    if ollama_available:
+        logger.info("✓ Ollama LLM available")
+    else:
+        logger.warning("✗ Ollama not available")
 
     # Create data directories
-    settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    settings.processed_dir.mkdir(parents=True, exist_ok=True)
-    settings.temp_dir.mkdir(parents=True, exist_ok=True)
+    for dir_path in [settings.upload_dir, settings.processed_dir, settings.temp_dir]:
+        dir_path.mkdir(parents=True, exist_ok=True)
+    logger.info("✓ Data directories created")
 
+    # Start cache cleanup task
+    await cache_manager.start_cleanup_task()
+    logger.info("✓ Cache manager started")
+
+    # Preload models (optional, for faster first request)
+    if not settings.api_debug:
+        asyncio.create_task(preload_models())
+
+    logger.info("=" * 50)
     logger.info("SAGE AI Service started successfully")
+    logger.info(f"  - API: http://{settings.api_host}:{settings.api_port}")
+    logger.info(f"  - Docs: http://{settings.api_host}:{settings.api_port}/docs")
+    logger.info("=" * 50)
 
     yield
 
-    # Shutdown
+    # ==================== SHUTDOWN ====================
     logger.info("Shutting down SAGE AI Service...")
+
+    # Stop cache cleanup
+    await cache_manager.stop_cleanup_task()
+
+    # Close connections
     await neo4j_client.close()
+    await convex_client.close()
+
     logger.info("SAGE AI Service stopped")
 
 
@@ -61,87 +128,220 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="SAGE AI Service",
     description="""
-    SAGE (Strategic AI for Goal-Driven Enterprises) AI Service.
-    
-    Provides multimodal document processing, knowledge graph construction,
-    and RAG-based question answering with verifiable citations.
-    
-    ## Features
-    
-    - **Document Ingestion**: Process PDFs, images, audio, video, and web content
-    - **Knowledge Graph**: Extract entities and relationships, store in Neo4j
-    - **Vector Search**: Semantic search using embeddings
-    - **Graph Search**: Entity-based retrieval using knowledge graph
-    - **Web Search**: Augment with real-time web information
-    - **RAG**: Generate answers with citations from all sources
+# SAGE AI Service
+
+**Strategic AI for Goal-Driven Enterprises** - Multimodal Graph RAG System
+
+## Features
+
+### Document Ingestion
+- **PDF**: Text extraction, table detection, OCR for scanned documents
+- **Images**: OCR text extraction using Tesseract
+- **Audio/Video**: Transcription with timestamps using Whisper
+- **YouTube**: Video download and transcription
+- **Web Pages**: Content extraction and parsing
+
+### Knowledge Graph
+- **Entity Extraction**: Named entities (people, organizations, locations, etc.)
+- **Relationship Detection**: Connections between entities
+- **Graph Storage**: Neo4j with vector and fulltext indexes
+- **Visualization**: Force-directed graph data for frontend
+
+### Retrieval
+- **Vector Search**: Semantic similarity using embeddings
+- **Graph Search**: Entity-based traversal
+- **Web Search**: Real-time augmentation with Tavily
+- **Hybrid**: Combined ranking from all sources
+- **Query Expansion**: Alternative query generation
+- **Re-ranking**: Cross-encoder relevance scoring
+
+### Generation
+- **RAG Answers**: Cited responses from retrieved context
+- **Streaming**: Real-time response streaming
+- **Conversations**: Multi-turn chat with history
+- **Summarization**: Automatic document summaries
+
+### Operations
+- **Batch Processing**: Process multiple documents
+- **Job Tracking**: Progress monitoring and status updates
+- **Caching**: Embedding and query result caching
+- **Rate Limiting**: API protection
     """,
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url="/redoc",
 )
 
-# Configure CORS
+
+# ==================== MONITORING ====================
+
+Instrumentator().instrument(app).expose(app)
+
+
+# ==================== MIDDLEWARE ====================
+
+# CORS - configure appropriately for production
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include routers
+# Request validation
+app.add_middleware(RequestValidationMiddleware)
+
+# Request logging
+app.add_middleware(RequestLoggingMiddleware)
+
+# Rate limiting
+app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
+
+
+# ==================== ERROR HANDLERS ====================
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """Global exception handler for unhandled errors."""
+    logger.exception(f"Unhandled error: {exc}")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "Internal server error",
+            "detail": str(exc) if settings.api_debug else "An unexpected error occurred",
+        },
+    )
+
+
+# ==================== ROUTERS ====================
+
 app.include_router(ingest_router)
 app.include_router(query_router)
+app.include_router(graph_router)
+app.include_router(batch_router)
+app.include_router(notifications_router)
 
 
-@app.get("/")
+# ==================== CORE ENDPOINTS ====================
+
+
+@app.get("/", tags=["system"])
 async def root():
-    """Root endpoint - service info."""
+    """Root endpoint - service info and available endpoints."""
     return {
         "service": "SAGE AI Service",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "status": "running",
-        "endpoints": {"ingestion": "/ingest", "query": "/query", "docs": "/docs"},
-    }
-
-
-@app.get("/health")
-async def health_check():
-    """Health check endpoint."""
-    neo4j_status = "unknown"
-
-    try:
-        async with neo4j_client.session() as session:
-            await session.run("RETURN 1")
-            neo4j_status = "connected"
-    except Exception:
-        neo4j_status = "disconnected"
-
-    return {
-        "status": "healthy",
-        "neo4j": neo4j_status,
-        "config": {
-            "ollama_host": settings.ollama_host,
-            "ollama_model": settings.ollama_model,
-            "embedding_model": settings.embedding_model,
-            "neo4j_uri": settings.neo4j_uri,
-            "web_search_enabled": bool(settings.tavily_api_key),
+        "endpoints": {
+            "ingestion": "/ingest",
+            "query": "/query",
+            "graph": "/graph",
+            "batch": "/batch",
+            "chat": "/batch/chat",
+            "docs": "/docs",
         },
     }
 
 
-@app.get("/config")
-async def get_config():
-    """Get non-sensitive configuration."""
-    return {
-        "chunk_size": settings.chunk_size,
-        "chunk_overlap": settings.chunk_overlap,
-        "embedding_dimensions": settings.embedding_dimensions,
-        "vector_search_top_k": settings.vector_search_top_k,
-        "graph_search_depth": settings.graph_search_depth,
+@app.get("/health", tags=["system"])
+async def health_check():
+    """
+    Comprehensive health check endpoint.
+
+    Checks connectivity to all dependent services.
+    """
+    health = {"status": "healthy", "services": {}}
+
+    # Check Neo4j
+    try:
+        async with neo4j_client.session() as session:
+            await session.run("RETURN 1")
+        health["services"]["neo4j"] = {"status": "connected"}
+    except Exception as e:
+        health["services"]["neo4j"] = {"status": "disconnected", "error": str(e)}
+        health["status"] = "degraded"
+
+    # Check Ollama
+    ollama_available = await check_ollama_connection()
+    if ollama_available:
+        health["services"]["ollama"] = {"status": "available"}
+    else:
+        health["services"]["ollama"] = {"status": "unavailable"}
+        health["status"] = "degraded"
+
+    # Cache stats
+    health["cache"] = cache_manager.get_stats()
+
+    # Configuration (non-sensitive)
+    health["config"] = {
+        "ollama_host": settings.ollama_host,
         "ollama_model": settings.ollama_model,
         "embedding_model": settings.embedding_model,
-        "whisper_model": settings.whisper_model,
+        "neo4j_uri": settings.neo4j_uri,
+        "web_search_enabled": bool(settings.tavily_api_key),
     }
+
+    return health
+
+
+@app.get("/config", tags=["system"])
+async def get_config():
+    """Get non-sensitive configuration values."""
+    return {
+        "chunking": {
+            "chunk_size": settings.chunk_size,
+            "chunk_overlap": settings.chunk_overlap,
+            "min_chunk_size": settings.min_chunk_size,
+        },
+        "embedding": {
+            "model": settings.embedding_model,
+            "dimensions": settings.embedding_dimensions,
+        },
+        "retrieval": {
+            "vector_top_k": settings.vector_search_top_k,
+            "graph_depth": settings.graph_search_depth,
+            "hybrid_weights": {
+                "vector": settings.hybrid_weight_vector,
+                "graph": settings.hybrid_weight_graph,
+                "web": settings.hybrid_weight_web,
+            },
+        },
+        "generation": {
+            "ollama_model": settings.ollama_model,
+            "whisper_model": settings.whisper_model,
+        },
+    }
+
+
+@app.get("/stats", tags=["system"])
+async def get_stats():
+    """Get service statistics."""
+    from ..services.job_manager import job_manager
+
+    # Get job stats
+    jobs = list(job_manager._jobs.values())
+    job_stats = {
+        "total": len(jobs),
+        "pending": sum(1 for j in jobs if j.status.value == "pending"),
+        "running": sum(1 for j in jobs if j.status.value == "running"),
+        "completed": sum(1 for j in jobs if j.status.value == "completed"),
+        "failed": sum(1 for j in jobs if j.status.value == "failed"),
+    }
+
+    # Get cache stats
+    cache_stats = cache_manager.get_stats()
+
+    return {"jobs": job_stats, "cache": cache_stats}
+
+
+@app.post("/cache/clear", tags=["system"])
+async def clear_cache():
+    """Clear all caches."""
+    await cache_manager.clear_all()
+    return {"message": "All caches cleared"}
 
 
 def run():

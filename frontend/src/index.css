@@ -157,13 +157,12 @@
 }
 .neon-border::after {
   content: '';
-  @apply absolute inset-0 rounded-inherit border border-primary/30 shadow-[0_0_15px_rgba(var(--primary),0.3)] pointer-events-none;
+  @apply absolute inset-0 rounded-[inherit] border border-primary/30 shadow-[0_0_15px_rgba(var(--primary),0.3)] pointer-events-none;
 }
 
 /* Staggered Animation Utilities */
 .animate-enter {
-  opacity: 0;
-  animation: enter 0.6s var(--ease-out-expo) forwards;
+  animation: enter 0.6s var(--ease-out-expo) both;
 }
 
 @keyframes enter {

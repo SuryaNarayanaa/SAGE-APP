@@ -20,6 +20,8 @@ class ContentType(Enum):
     WEB = "web"
     YOUTUBE = "youtube"
     TEXT = "text"
+    SPREADSHEET = "spreadsheet"
+    PRESENTATION = "presentation"
 
 
 @dataclass

@@ -1,4 +1,3 @@
-import * as React from "react"
 import { ArrowRight, Github, Mail, Lock, User, UserCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"

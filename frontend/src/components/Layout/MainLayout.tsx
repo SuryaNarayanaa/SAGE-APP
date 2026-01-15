@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Sidebar } from "./Sidebar"
-import { Search, Bell, Moon, Sun, Plus, Command } from "lucide-react"
+import { Search, Bell, Moon, Sun, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
@@ -17,7 +17,9 @@ export function MainLayout({ children, activeTab, onTabChange }: MainLayoutProps
   const toggleTheme = () => {
     const newTheme = theme === "light" ? "dark" : "light"
     setTheme(newTheme)
-    document.documentElement.classList.toggle("dark", newTheme === "dark")
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle("dark", newTheme === "dark")
+    }
   }
 
   // Map simple IDs to display titles

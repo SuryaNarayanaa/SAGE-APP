@@ -1,0 +1,448 @@
+"""
+Graph visualization API routes for the frontend graph viewer.
+Provides data for react-force-graph visualization.
+"""
+
+from typing import Optional, List
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+import logging
+
+from ...knowledge_graph.neo4j_client import neo4j_client
+from ...knowledge_graph.models import EntityType
+
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/graph", tags=["graph"])
+
+
+class GraphNode(BaseModel):
+    """Node in the visualization graph."""
+
+    id: str
+    label: str
+    type: str
+    size: float = 1.0
+    color: Optional[str] = None
+    metadata: dict = {}
+
+
+class GraphLink(BaseModel):
+    """Link between nodes in the visualization graph."""
+
+    source: str
+    target: str
+    label: str
+    weight: float = 1.0
+
+
+class GraphData(BaseModel):
+    """Complete graph data for visualization."""
+
+    nodes: List[GraphNode]
+    links: List[GraphLink]
+    stats: dict = {}
+
+
+# Color mapping for entity types
+ENTITY_COLORS = {
+    EntityType.PERSON: "#FF6B6B",
+    EntityType.ORGANIZATION: "#4ECDC4",
+    EntityType.LOCATION: "#45B7D1",
+    EntityType.DATE: "#96CEB4",
+    EntityType.EVENT: "#FFEAA7",
+    EntityType.CONCEPT: "#DDA0DD",
+    EntityType.PRODUCT: "#98D8C8",
+    EntityType.TECHNOLOGY: "#F7DC6F",
+    EntityType.DOCUMENT: "#85C1E9",
+    EntityType.CHUNK: "#D7BDE2",
+    EntityType.OTHER: "#AEB6BF",
+}
+
+
+@router.get("/document/{document_id}", response_model=GraphData)
+async def get_document_graph(
+    document_id: str,
+    include_chunks: bool = Query(True, description="Include chunk nodes"),
+    include_entities: bool = Query(True, description="Include entity nodes"),
+    max_nodes: int = Query(100, description="Maximum nodes to return"),
+):
+    """
+    Get the knowledge graph for a specific document.
+
+    Returns nodes and links for visualization in react-force-graph.
+    """
+    try:
+        nodes = []
+        links = []
+
+        # Get document
+        document = await neo4j_client.get_document(document_id)
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+
+        # Add document node
+        nodes.append(
+            GraphNode(
+                id=document.id,
+                label=document.filename,
+                type="document",
+                size=2.0,
+                color=ENTITY_COLORS[EntityType.DOCUMENT],
+                metadata={
+                    "file_type": document.file_type,
+                    "chunk_count": document.chunk_count,
+                    "entity_count": document.entity_count,
+                },
+            )
+        )
+
+        # Get chunks and entities
+        query = """
+        MATCH (d:SourceDocument {id: $document_id})-[:HAS_CHUNK]->(c:ContentChunk)
+        OPTIONAL MATCH (c)-[:MENTIONS]->(e:Entity)
+        RETURN c, collect(DISTINCT e) as entities
+        LIMIT $limit
+        """
+
+        async with neo4j_client.session() as session:
+            result = await session.run(query, document_id=document_id, limit=max_nodes)
+
+            seen_entities = set()
+
+            async for record in result:
+                chunk = record["c"]
+                entities = record["entities"]
+
+                if include_chunks:
+                    chunk_id = chunk["id"]
+                    nodes.append(
+                        GraphNode(
+                            id=chunk_id,
+                            label=f"Chunk {chunk.get('chunk_index', 0) + 1}",
+                            type="chunk",
+                            size=0.5,
+                            color=ENTITY_COLORS[EntityType.CHUNK],
+                            metadata={
+                                "page": chunk.get("page_number"),
+                                "preview": chunk.get("content", "")[:100],
+                            },
+                        )
+                    )
+
+                    # Link chunk to document
+                    links.append(
+                        GraphLink(
+                            source=document_id, target=chunk_id, label="HAS_CHUNK", weight=0.5
+                        )
+                    )
+
+                    if include_entities:
+                        for entity in entities:
+                            if entity and entity["id"] not in seen_entities:
+                                seen_entities.add(entity["id"])
+
+                                entity_type = EntityType(entity.get("entity_type", "OTHER"))
+                                nodes.append(
+                                    GraphNode(
+                                        id=entity["id"],
+                                        label=entity["name"],
+                                        type=entity.get("entity_type", "OTHER"),
+                                        size=1.0,
+                                        color=ENTITY_COLORS.get(
+                                            entity_type, ENTITY_COLORS[EntityType.OTHER]
+                                        ),
+                                        metadata={"description": entity.get("description")},
+                                    )
+                                )
+
+                            if entity:
+                                links.append(
+                                    GraphLink(
+                                        source=chunk_id,
+                                        target=entity["id"],
+                                        label="MENTIONS",
+                                        weight=0.3,
+                                    )
+                                )
+
+        # Get entity relationships
+        if include_entities and seen_entities:
+            rel_query = """
+            MATCH (e1:Entity)-[r]->(e2:Entity)
+            WHERE e1.id IN $entity_ids AND e2.id IN $entity_ids
+            RETURN e1.id as source, e2.id as target, type(r) as rel_type
+            """
+
+            async with neo4j_client.session() as session:
+                rel_result = await session.run(rel_query, entity_ids=list(seen_entities))
+
+                async for record in rel_result:
+                    links.append(
+                        GraphLink(
+                            source=record["source"],
+                            target=record["target"],
+                            label=record["rel_type"],
+                            weight=0.8,
+                        )
+                    )
+
+        return GraphData(
+            nodes=nodes,
+            links=links,
+            stats={
+                "node_count": len(nodes),
+                "link_count": len(links),
+                "chunk_count": sum(1 for n in nodes if n.type == "chunk"),
+                "entity_count": len(seen_entities),
+            },
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Graph query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/entity/{entity_id}", response_model=GraphData)
+async def get_entity_graph(
+    entity_id: str,
+    depth: int = Query(2, ge=1, le=4, description="Traversal depth"),
+    max_nodes: int = Query(50, description="Maximum nodes"),
+):
+    """
+    Get the graph centered on a specific entity.
+
+    Shows the entity and its related entities up to specified depth.
+    """
+    try:
+        query = f"""
+        MATCH path = (start:Entity {{id: $entity_id}})-[*1..{depth}]-(related)
+        WHERE related:Entity OR related:ContentChunk
+        WITH start, related, relationships(path) as rels
+        LIMIT $limit
+        RETURN DISTINCT start, related, rels
+        """
+
+        nodes = []
+        links = []
+        seen_nodes = set()
+
+        async with neo4j_client.session() as session:
+            result = await session.run(query, entity_id=entity_id, limit=max_nodes)
+
+            async for record in result:
+                start = record["start"]
+                related = record["related"]
+
+                # Add start node
+                if start["id"] not in seen_nodes:
+                    seen_nodes.add(start["id"])
+                    entity_type = EntityType(start.get("entity_type", "OTHER"))
+                    nodes.append(
+                        GraphNode(
+                            id=start["id"],
+                            label=start["name"],
+                            type=start.get("entity_type", "OTHER"),
+                            size=1.5,
+                            color=ENTITY_COLORS.get(entity_type, ENTITY_COLORS[EntityType.OTHER]),
+                        )
+                    )
+
+                # Add related node
+                if related["id"] not in seen_nodes:
+                    seen_nodes.add(related["id"])
+
+                    if "name" in related:  # Entity
+                        entity_type = EntityType(related.get("entity_type", "OTHER"))
+                        nodes.append(
+                            GraphNode(
+                                id=related["id"],
+                                label=related["name"],
+                                type=related.get("entity_type", "OTHER"),
+                                size=1.0,
+                                color=ENTITY_COLORS.get(
+                                    entity_type, ENTITY_COLORS[EntityType.OTHER]
+                                ),
+                            )
+                        )
+                    else:  # Chunk
+                        nodes.append(
+                            GraphNode(
+                                id=related["id"],
+                                label=f"Chunk",
+                                type="chunk",
+                                size=0.5,
+                                color=ENTITY_COLORS[EntityType.CHUNK],
+                            )
+                        )
+
+        # Get relationships between found nodes
+        if len(seen_nodes) > 1:
+            rel_query = """
+            MATCH (a)-[r]->(b)
+            WHERE a.id IN $node_ids AND b.id IN $node_ids
+            RETURN a.id as source, b.id as target, type(r) as rel_type
+            """
+
+            async with neo4j_client.session() as session:
+                rel_result = await session.run(rel_query, node_ids=list(seen_nodes))
+
+                async for record in rel_result:
+                    links.append(
+                        GraphLink(
+                            source=record["source"],
+                            target=record["target"],
+                            label=record["rel_type"],
+                        )
+                    )
+
+        return GraphData(
+            nodes=nodes,
+            links=links,
+            stats={"node_count": len(nodes), "link_count": len(links), "depth": depth},
+        )
+
+    except Exception as e:
+        logger.exception(f"Entity graph query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/search", response_model=GraphData)
+async def search_graph(
+    query: str = Query(..., description="Search query"),
+    entity_types: Optional[List[str]] = Query(None, description="Filter by entity types"),
+    max_nodes: int = Query(30, description="Maximum nodes"),
+):
+    """
+    Search for entities and return as graph data.
+
+    Useful for finding and visualizing specific entities.
+    """
+    try:
+        # Build query
+        type_filter = ""
+        if entity_types:
+            type_list = ", ".join(f"'{t}'" for t in entity_types)
+            type_filter = f"AND e.entity_type IN [{type_list}]"
+
+        search_query = f"""
+        CALL db.index.fulltext.queryNodes('entity_search', $query)
+        YIELD node as e, score
+        WHERE score > 0.5 {type_filter}
+        WITH e, score
+        ORDER BY score DESC
+        LIMIT $limit
+        OPTIONAL MATCH (e)-[r]-(related:Entity)
+        RETURN e, score, collect(DISTINCT {{entity: related, rel: type(r)}}) as connections
+        """
+
+        nodes = []
+        links = []
+        seen_nodes = set()
+
+        async with neo4j_client.session() as session:
+            result = await session.run(search_query, query=query, limit=max_nodes)
+
+            async for record in result:
+                entity = record["e"]
+                score = record["score"]
+                connections = record["connections"]
+
+                if entity["id"] not in seen_nodes:
+                    seen_nodes.add(entity["id"])
+                    entity_type = EntityType(entity.get("entity_type", "OTHER"))
+
+                    nodes.append(
+                        GraphNode(
+                            id=entity["id"],
+                            label=entity["name"],
+                            type=entity.get("entity_type", "OTHER"),
+                            size=0.5 + score,  # Size based on relevance
+                            color=ENTITY_COLORS.get(entity_type, ENTITY_COLORS[EntityType.OTHER]),
+                            metadata={"score": score},
+                        )
+                    )
+
+                for conn in connections:
+                    related = conn.get("entity")
+                    rel_type = conn.get("rel")
+
+                    if related and related["id"] not in seen_nodes:
+                        seen_nodes.add(related["id"])
+                        related_type = EntityType(related.get("entity_type", "OTHER"))
+
+                        nodes.append(
+                            GraphNode(
+                                id=related["id"],
+                                label=related["name"],
+                                type=related.get("entity_type", "OTHER"),
+                                size=0.8,
+                                color=ENTITY_COLORS.get(
+                                    related_type, ENTITY_COLORS[EntityType.OTHER]
+                                ),
+                            )
+                        )
+
+                    if related:
+                        links.append(
+                            GraphLink(
+                                source=entity["id"],
+                                target=related["id"],
+                                label=rel_type or "RELATED",
+                            )
+                        )
+
+        return GraphData(
+            nodes=nodes,
+            links=links,
+            stats={"query": query, "node_count": len(nodes), "link_count": len(links)},
+        )
+
+    except Exception as e:
+        logger.exception(f"Graph search failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/stats")
+async def get_graph_stats():
+    """
+    Get overall knowledge graph statistics.
+    """
+    try:
+        stats = {}
+
+        # Count nodes by type
+        count_query = """
+        MATCH (n)
+        RETURN labels(n)[0] as label, count(n) as count
+        """
+
+        async with neo4j_client.session() as session:
+            result = await session.run(count_query)
+            node_counts = {}
+            async for record in result:
+                node_counts[record["label"]] = record["count"]
+            stats["node_counts"] = node_counts
+
+            # Count relationships
+            rel_query = """
+            MATCH ()-[r]->()
+            RETURN type(r) as type, count(r) as count
+            """
+            result = await session.run(rel_query)
+            rel_counts = {}
+            async for record in result:
+                rel_counts[record["type"]] = record["count"]
+            stats["relationship_counts"] = rel_counts
+
+            # Total counts
+            stats["total_nodes"] = sum(node_counts.values())
+            stats["total_relationships"] = sum(rel_counts.values())
+
+        return stats
+
+    except Exception as e:
+        logger.exception(f"Stats query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

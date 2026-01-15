@@ -2,7 +2,6 @@ import * as React from "react"
 import { 
   ChevronLeft, 
   Download, 
-  Share2, 
   MoreVertical, 
   FileText, 
   Search,

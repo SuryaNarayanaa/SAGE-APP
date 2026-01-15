@@ -10,8 +10,7 @@ import {
   Cpu,
   Save,
   Trash2,
-  ExternalLink,
-  ChevronRight
+  ExternalLink
 } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -132,7 +131,7 @@ export function Settings() {
                        { name: "Google Drive", status: "Not Connected", desc: "Sync documents directly from your cloud storage.", icon: Database },
                        { name: "Neo4j Enterprise", status: "Connected", desc: "External knowledge graph hosting.", icon: Key },
                     ].map((item, i) => (
-                       <div key={i} className="flex items-center justify-between p-4 rounded-xl border bg-background/30 group hover:border-primary/50 transition-colors">
+                       <div key={i} className="flex items-center justify-between p-4 rounded-xl border border-border/40 bg-background/30 group hover:border-primary/50 transition-colors">
                           <div className="flex items-center gap-4">
                              <div className="w-10 h-10 rounded-lg bg-sidebar-accent/50 flex items-center justify-center">
                                 <item.icon className="w-5 h-5 text-muted-foreground" />

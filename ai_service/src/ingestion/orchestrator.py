@@ -16,6 +16,7 @@ from .connectors.audio_parser import AudioParser
 from .connectors.video_parser import VideoParser
 from .connectors.youtube_parser import YouTubeParser
 from .connectors.web_parser import WebParser
+from .connectors.office_parser import ExcelParser, PowerPointParser
 
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ class IngestionOrchestrator:
             VideoParser(),
             YouTubeParser(),
             WebParser(),
+            ExcelParser(),
+            PowerPointParser(),
         ]
 
         # Build extension to parser mapping
@@ -77,6 +80,16 @@ class IngestionOrchestrator:
                 return VideoParser()
             elif mime_type == "application/pdf":
                 return PDFParser()
+            elif mime_type in [
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-excel",
+            ]:
+                return ExcelParser()
+            elif mime_type in [
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.ms-powerpoint",
+            ]:
+                return PowerPointParser()
 
         return None
 
@@ -96,9 +109,7 @@ class IngestionOrchestrator:
         parser = self.get_parser(source)
 
         if not parser:
-            return ParserResult(
-                success=False, error=f"No parser available for source: {source}"
-            )
+            return ParserResult(success=False, error=f"No parser available for source: {source}")
 
         logger.info(f"Processing {source} with {parser.__class__.__name__}")
 
