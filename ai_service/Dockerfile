@@ -14,10 +14,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Set working directory
 WORKDIR /app
 
+# Install uv
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
 # Install Python dependencies
 COPY pyproject.toml .
-RUN pip install --no-cache-dir pip --upgrade && \
-    pip install --no-cache-dir .
+RUN uv pip install --system .
 
 # Copy application code
 COPY . .

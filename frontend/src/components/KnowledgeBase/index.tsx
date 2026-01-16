@@ -33,13 +33,15 @@ interface KnowledgeBaseProps {
   documentsData?: any[]
   isLoading?: boolean
   error?: string | null
+  onRefresh?: () => void
 }
 
 export function KnowledgeBase({ 
   onSelectDoc,
   documentsData,
   isLoading: externalLoading,
-  error: externalError
+  error: externalError,
+  onRefresh
 }: KnowledgeBaseProps) {
   
   const isLoading = externalLoading ?? false
@@ -71,12 +73,7 @@ export function KnowledgeBase({
     })
   }
 
-  const displayDocs = documentsData || [
-    { _id: "1", filename: "Q4 Finance Report.pdf", fileType: "pdf", metadata: { size: 2400000 }, status: "completed", uploadedAt: Date.now() - 7200000 },
-    { _id: "2", filename: "Project Roadmap 2026.docx", fileType: "docx", metadata: { size: 1100000 }, status: "completed", uploadedAt: Date.now() - 18000000 },
-    { _id: "3", filename: "Team Sync Recording.mp4", fileType: "video", metadata: { size: 156000000 }, status: "processing", uploadedAt: Date.now() - 86400000 },
-    { _id: "4", filename: "Market Analysis Survey.csv", fileType: "csv", metadata: { size: 450000 }, status: "failed", uploadedAt: Date.now() - 172800000 },
-  ]
+  const displayDocs = documentsData || []
 
   return (
     <div className="space-y-6">
@@ -91,7 +88,7 @@ export function KnowledgeBase({
             EXPORT
           </Button>
           
-          <CreateDocumentModal>
+          <CreateDocumentModal onSuccess={onRefresh}>
             <Button size="sm" className="gap-2 h-8 text-xs bg-primary text-primary-foreground hover:bg-primary/90 font-mono tracking-wider">
               <Plus className="w-3.5 h-3.5" />
               UPLOAD
@@ -132,7 +129,7 @@ export function KnowledgeBase({
               title="No documents found" 
               description="Upload your first document to get started." 
               action={
-                <CreateDocumentModal>
+                <CreateDocumentModal onSuccess={onRefresh}>
                   <Button variant="outline" className="mt-4">Upload Document</Button>
                 </CreateDocumentModal>
               }

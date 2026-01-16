@@ -23,9 +23,9 @@ logger = logging.getLogger(__name__)
 class RateLimitConfig:
     """Configuration for rate limiting."""
 
-    requests_per_minute: int = 60
-    requests_per_hour: int = 1000
-    burst_size: int = 10
+    requests_per_minute: int = 300
+    requests_per_hour: int = 10000
+    burst_size: int = 100
 
     # Different limits for different endpoints
     endpoint_limits: dict = field(default_factory=dict)
@@ -190,6 +190,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     "X-RateLimit-Remaining": "0",
                     "X-RateLimit-Reset": str(limit_info["reset"]),
                     "Retry-After": "60",
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "*",
+                    "Access-Control-Allow-Headers": "*",
+                    "Access-Control-Allow-Credentials": "true",
                 },
             )
 
@@ -323,12 +327,12 @@ def rate_limit(requests_per_minute: int = 60, key_func: Optional[Callable] = Non
 # Default rate limiter
 rate_limiter = RateLimiter(
     RateLimitConfig(
-        requests_per_minute=60,
-        requests_per_hour=1000,
-        burst_size=10,
+        requests_per_minute=300,
+        requests_per_hour=10000,
+        burst_size=100,
         endpoint_limits={
-            "/query/ask": 30,  # More restrictive for LLM calls
-            "/ingest/process": 10,  # Limit ingestion
+            "/query/ask": 60,  # More restrictive for LLM calls
+            "/ingest/process": 30,  # Limit ingestion
         },
     )
 )

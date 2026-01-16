@@ -6,6 +6,7 @@ Merges results from vector, graph, and web search.
 from typing import Optional
 from dataclasses import dataclass, field
 import logging
+import asyncio
 from enum import Enum
 
 from ..knowledge_graph.models import ContentChunk, Entity
@@ -13,6 +14,7 @@ from ..config.settings import settings
 from .vector_search import VectorSearchRetriever, VectorSearchResult, vector_retriever
 from .graph_search import GraphSearchRetriever, GraphSearchResult, graph_retriever
 from .web_search import WebSearchRetriever, WebSearchResponse, web_retriever
+from .query_enhancement import QueryProcessor, query_processor
 
 
 logger = logging.getLogger(__name__)
@@ -81,12 +83,13 @@ class HybridRetriever:
 
     def __init__(
         self,
-        vector_retriever: VectorSearchRetriever = None,
-        graph_retriever: GraphSearchRetriever = None,
-        web_retriever: WebSearchRetriever = None,
-        vector_weight: float = None,
-        graph_weight: float = None,
-        web_weight: float = None,
+        vector_retriever: Optional[VectorSearchRetriever] = None,
+        graph_retriever: Optional[GraphSearchRetriever] = None,
+        web_retriever: Optional[WebSearchRetriever] = None,
+        processor: Optional[QueryProcessor] = None,
+        vector_weight: Optional[float] = None,
+        graph_weight: Optional[float] = None,
+        web_weight: Optional[float] = None,
     ):
         """
         Initialize hybrid retriever.
@@ -95,6 +98,7 @@ class HybridRetriever:
             vector_retriever: Vector search instance
             graph_retriever: Graph search instance
             web_retriever: Web search instance
+            processor: Query processor instance
             vector_weight: Weight for vector results
             graph_weight: Weight for graph results
             web_weight: Weight for web results
@@ -102,6 +106,7 @@ class HybridRetriever:
         self.vector = vector_retriever or globals()["vector_retriever"]
         self.graph = graph_retriever or globals()["graph_retriever"]
         self.web = web_retriever or globals()["web_retriever"]
+        self.processor = processor or query_processor
 
         self.vector_weight = vector_weight or settings.hybrid_weight_vector
         self.graph_weight = graph_weight or settings.hybrid_weight_graph
@@ -173,8 +178,7 @@ class HybridRetriever:
                         ctx = RetrievedContext(
                             content=chunk.content,
                             source=RetrievalSource.GRAPH,
-                            score=0.7
-                            * self.graph_weight,  # Base score for graph results
+                            score=0.7 * self.graph_weight,  # Base score for graph results
                             document_id=chunk.document_id,
                             chunk_id=chunk.id,
                             page_number=chunk.page_number,
@@ -191,9 +195,7 @@ class HybridRetriever:
         # Web search
         if use_web and self.web.is_configured:
             try:
-                web_results = await self.web.search(
-                    query=query, max_results=5, include_answer=True
-                )
+                web_results = await self.web.search(query=query, max_results=5, include_answer=True)
 
                 result.web_answer = web_results.answer
 
@@ -201,9 +203,7 @@ class HybridRetriever:
                     ctx = RetrievedContext(
                         content=wr.content,
                         source=RetrievalSource.WEB,
-                        score=wr.score * self.web_weight
-                        if wr.score
-                        else 0.5 * self.web_weight,
+                        score=wr.score * self.web_weight if wr.score else 0.5 * self.web_weight,
                         url=wr.url,
                         metadata={
                             "title": wr.title,
@@ -258,7 +258,11 @@ class HybridRetriever:
         return unique_contexts[:top_k]
 
     async def search_with_reranking(
-        self, query: str, top_k: int = 10, rerank_top_n: int = 20
+        self,
+        query: str,
+        top_k: int = 10,
+        rerank_top_n: int = 20,
+        document_ids: Optional[list[str]] = None,
     ) -> HybridSearchResult:
         """
         Search with reranking of initial results.
@@ -267,20 +271,145 @@ class HybridRetriever:
             query: Search query
             top_k: Final results to return
             rerank_top_n: Initial results to consider
+            document_ids: Filter to specific documents
 
         Returns:
             Reranked search results
         """
         # Get initial results
-        initial = await self.search(query, top_k=rerank_top_n)
+        initial = await self.search(query, top_k=rerank_top_n, document_ids=document_ids)
 
-        if len(initial.contexts) <= top_k:
+        if not initial.contexts:
             return initial
 
-        # TODO: Implement cross-encoder reranking
-        # For now, just return top_k
-        initial.contexts = initial.contexts[:top_k]
+        # Convert contexts to dict for reranker
+        context_dicts = [
+            {
+                "content": c.content,
+                "score": c.score,
+                "metadata": {
+                    "source": c.source,
+                    "document_id": c.document_id,
+                    "chunk_id": c.chunk_id,
+                    "page_number": c.page_number,
+                    "url": c.url,
+                    "timestamp_start": c.timestamp_start,
+                    "timestamp_end": c.timestamp_end,
+                },
+            }
+            for c in initial.contexts
+        ]
+
+        # Rerank
+        reranked = await self.processor.rerank_results(query, context_dicts, top_k=top_k)
+
+        # Convert back to RetrievedContext
+        new_contexts = [
+            RetrievedContext(
+                content=r.content,
+                source=r.metadata["source"],
+                score=r.final_score,
+                document_id=r.metadata["document_id"],
+                chunk_id=r.metadata["chunk_id"],
+                page_number=r.metadata["page_number"],
+                url=r.metadata["url"],
+                timestamp_start=r.metadata["timestamp_start"],
+                timestamp_end=r.metadata["timestamp_end"],
+                metadata={"rerank_score": r.rerank_score, "original_score": r.original_score},
+            )
+            for r in reranked
+        ]
+
+        initial.contexts = new_contexts
         return initial
+
+    async def search_neural(
+        self,
+        query: str,
+        expand: bool = True,
+        rerank: bool = True,
+        document_ids: Optional[list[str]] = None,
+        top_k: int = 10,
+    ) -> HybridSearchResult:
+        """
+        Perform a neural search with query expansion and reranking.
+
+        Args:
+            query: User query
+            expand: Enable query expansion
+            rerank: Enable reranking
+            document_ids: Filter to specific documents
+            top_k: Number of results
+
+        Returns:
+            Enhanced search results
+        """
+        # 1. Process and expand query
+        processed = await self.processor.process_query(query, expand=expand)
+        all_queries = [query] + processed["alternatives"]
+
+        # 2. Parallel search for all queries
+        search_tasks = [self.search(q, document_ids=document_ids, top_k=top_k) for q in all_queries]
+        results = await asyncio.gather(*search_tasks)
+
+        # 3. Merge results
+        merged_result = HybridSearchResult(query=query)
+        all_contexts = []
+        all_entities = []
+
+        for r in results:
+            all_contexts.extend(r.contexts)
+            all_entities.extend(r.entities)
+            if r.web_answer and not merged_result.web_answer:
+                merged_result.web_answer = r.web_answer
+
+        # 4. Deduplicate and initial ranking
+        merged_result.contexts = self._deduplicate_and_rank(
+            all_contexts, top_k=top_k * 2 if rerank else top_k
+        )
+
+        # Deduplicate entities
+        unique_entities = {e.id: e for e in all_entities}
+        merged_result.entities = list(unique_entities.values())
+
+        # 5. Rerank if requested
+        if rerank and merged_result.contexts:
+            context_dicts = [
+                {
+                    "content": c.content,
+                    "score": c.score,
+                    "metadata": {
+                        "source": c.source,
+                        "document_id": c.document_id,
+                        "chunk_id": c.chunk_id,
+                        "page_number": c.page_number,
+                        "url": c.url,
+                        "timestamp_start": c.timestamp_start,
+                        "timestamp_end": c.timestamp_end,
+                    },
+                }
+                for c in merged_result.contexts
+            ]
+
+            reranked = await self.processor.rerank_results(query, context_dicts, top_k=top_k)
+
+            merged_result.contexts = [
+                RetrievedContext(
+                    content=r.content,
+                    source=r.metadata["source"],
+                    score=r.final_score,
+                    document_id=r.metadata["document_id"],
+                    chunk_id=r.metadata["chunk_id"],
+                    page_number=r.metadata["page_number"],
+                    url=r.metadata["url"],
+                    timestamp_start=r.metadata["timestamp_start"],
+                    timestamp_end=r.metadata["timestamp_end"],
+                    metadata={"rerank_score": r.rerank_score, "original_score": r.original_score},
+                )
+                for r in reranked
+            ]
+
+        return merged_result
 
 
 # Default instance

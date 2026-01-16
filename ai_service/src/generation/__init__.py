@@ -8,6 +8,10 @@ from .llm_client import (
     LLMClient,
     llm_client,
 )
+from .gemini_client import (
+    GeminiClient,
+    gemini_client,
+)
 from .prompts import (
     RAG_SYSTEM_PROMPT,
     format_rag_prompt,
@@ -35,6 +39,9 @@ __all__ = [
     "LLMResponse",
     "LLMClient",
     "llm_client",
+    # Gemini Client
+    "GeminiClient",
+    "gemini_client",
     # Prompts
     "RAG_SYSTEM_PROMPT",
     "format_rag_prompt",

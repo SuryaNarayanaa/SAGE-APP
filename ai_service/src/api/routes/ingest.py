@@ -38,6 +38,7 @@ class ProcessURLRequest(BaseModel):
 
     url: str = Field(..., description="URL to process (web page or YouTube)")
     document_id: Optional[str] = Field(None, description="Document ID (generated if not provided)")
+    user_id: Optional[str] = Field(None, description="User who owns the document")
 
 
 class ProcessResponse(BaseModel):
@@ -174,6 +175,7 @@ async def process_url(request: ProcessURLRequest):
             document_id=document_id,
             filename=request.url,
             file_type=result.contents[0].content_type.value if result.contents else "web",
+            user_id=request.user_id,
         )
 
         return ProcessResponse(
@@ -192,7 +194,9 @@ async def process_url(request: ProcessURLRequest):
 
 
 @router.post("/process-file", response_model=ProcessResponse)
-async def process_file(file: UploadFile = File(...), document_id: Optional[str] = None):
+async def process_file(
+    file: UploadFile = File(...), document_id: Optional[str] = None, user_id: Optional[str] = None
+):
     """
     Process an uploaded file directly.
 
@@ -204,7 +208,7 @@ async def process_file(file: UploadFile = File(...), document_id: Optional[str] 
     try:
         # Save to temp file
         with tempfile.NamedTemporaryFile(
-            delete=False, suffix=os.path.splitext(file.filename)[1]
+            delete=False, suffix=os.path.splitext(file.filename or "")[1]
         ) as temp_file:
             content = await file.read()
             temp_file.write(content)
@@ -218,14 +222,15 @@ async def process_file(file: UploadFile = File(...), document_id: Optional[str] 
                 raise HTTPException(status_code=400, detail=result.error)
 
             # Get file type
-            file_type = os.path.splitext(file.filename)[1].lstrip(".").lower()
+            file_type = os.path.splitext(file.filename or "")[1].lstrip(".").lower()
 
             # Build knowledge graph
             document = await graph_builder.build_from_parser_result(
                 result=result,
                 document_id=document_id,
-                filename=file.filename,
+                filename=file.filename or "unknown",
                 file_type=file_type,
+                user_id=user_id,
             )
 
             return ProcessResponse(
@@ -274,11 +279,34 @@ async def get_processing_status(document_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/document/{document_id}/chunks")
+async def get_document_chunks(document_id: str, limit: int = 100):
+    """Get all chunks for a document."""
+    try:
+        chunks = await neo4j_client.get_chunks_by_document(document_id)
+        # Limit chunks for performance
+        chunks = chunks[:limit]
+        return [
+            {
+                "id": chunk.id,
+                "content": chunk.content,
+                "page_number": chunk.page_number,
+                "chunk_index": chunk.chunk_index,
+                "char_count": chunk.char_count,
+                "word_count": chunk.word_count,
+            }
+            for chunk in chunks
+        ]
+    except Exception as e:
+        logger.exception(f"Failed to fetch chunks: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/documents")
-async def get_documents(limit: int = 50):
+async def get_documents(user_id: Optional[str] = None, limit: int = 50):
     """Get all documents from the knowledge graph."""
     try:
-        documents = await neo4j_client.get_all_documents(limit=limit)
+        documents = await neo4j_client.get_all_documents(user_id=user_id, limit=limit)
         return [
             {
                 "id": doc.id,

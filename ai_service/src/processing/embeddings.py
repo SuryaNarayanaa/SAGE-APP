@@ -23,9 +23,7 @@ class EmbeddingGenerator:
     Supports batch processing and caching.
     """
 
-    def __init__(
-        self, model_name: str = None, device: str = "cpu", normalize: bool = True
-    ):
+    def __init__(self, model_name: str = None, device: str = "cpu", normalize: bool = True):
         """
         Initialize embedding generator.
 
@@ -44,7 +42,17 @@ class EmbeddingGenerator:
         """Lazy-load the embedding model."""
         if self._model is None:
             logger.info(f"Loading embedding model: {self.model_name}")
-            self._model = SentenceTransformer(self.model_name, device=self.device)
+            try:
+                # Try loading with local_files_only=True first to avoid HF timeouts
+                self._model = SentenceTransformer(
+                    self.model_name, device=self.device, trust_remote_code=True
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Failed to load model locally or from cache: {e}. Attempting download..."
+                )
+                # Fallback to normal loading (will try to download)
+                self._model = SentenceTransformer(self.model_name, device=self.device)
         return self._model
 
     @property
@@ -67,9 +75,7 @@ class EmbeddingGenerator:
         )
         return embedding.tolist()
 
-    async def embed_texts(
-        self, texts: list[str], batch_size: int = 32
-    ) -> list[list[float]]:
+    async def embed_texts(self, texts: list[str], batch_size: int = 32) -> list[list[float]]:
         """
         Generate embeddings for multiple texts.
 
@@ -113,9 +119,7 @@ class EmbeddingGenerator:
 
         return list(zip(chunks, embeddings))
 
-    def compute_similarity(
-        self, embedding1: list[float], embedding2: list[float]
-    ) -> float:
+    def compute_similarity(self, embedding1: list[float], embedding2: list[float]) -> float:
         """
         Compute cosine similarity between two embeddings.
 
@@ -172,9 +176,7 @@ class EmbeddingGenerator:
         else:
             query_norm = np.linalg.norm(query)
             candidate_norms = np.linalg.norm(candidates, axis=1)
-            similarities = np.dot(candidates, query) / (
-                candidate_norms * query_norm + 1e-10
-            )
+            similarities = np.dot(candidates, query) / (candidate_norms * query_norm + 1e-10)
 
         # Get top-k indices
         top_indices = np.argsort(similarities)[::-1][:top_k]

@@ -1,6 +1,6 @@
 """
-LLM client wrapper for Ollama.
-Provides async interface for local LLM inference.
+Unified LLM client with Gemini as primary and Ollama as fallback.
+Provides async interface for LLM inference with automatic failover.
 """
 
 import asyncio
@@ -11,6 +11,7 @@ import logging
 import ollama
 
 from ..config.settings import settings
+from .gemini_client import GeminiClient, gemini_client
 
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,8 @@ class LLMResponse:
 
     content: str
     model: str
-    total_duration: Optional[int] = None  # nanoseconds
+    provider: str = "gemini"  # "gemini" or "ollama"
+    total_duration: Optional[int] = None  # nanoseconds (ollama only)
     prompt_eval_count: Optional[int] = None
     eval_count: Optional[int] = None
 
@@ -35,38 +37,106 @@ class LLMResponse:
 
 class LLMClient:
     """
-    Async wrapper for Ollama LLM inference.
-    Supports both streaming and non-streaming generation.
+    Unified LLM client with Gemini as primary and Ollama as fallback.
+    Automatically falls back to Ollama if Gemini fails or is unavailable.
     """
 
     def __init__(
         self,
-        model: str = None,
-        host: str = None,
+        gemini_api_key: str = None,
+        gemini_model: str = None,
+        ollama_model: str = None,
+        ollama_host: str = None,
         temperature: float = 0.7,
         max_tokens: int = 2048,
     ):
         """
-        Initialize LLM client.
+        Initialize unified LLM client.
 
         Args:
-            model: Ollama model name
-            host: Ollama server host
+            gemini_api_key: Gemini API key
+            gemini_model: Gemini model name
+            ollama_model: Ollama model name (fallback)
+            ollama_host: Ollama server host
             temperature: Sampling temperature
             max_tokens: Maximum output tokens
         """
-        self.model = model or settings.ollama_model
-        self.host = host or settings.ollama_host
+        self.gemini_api_key = gemini_api_key or settings.gemini_api_key
+        self.gemini_model = gemini_model or settings.gemini_model
+        self.ollama_model = ollama_model or settings.ollama_model
+        self.ollama_host = ollama_host or settings.ollama_host
         self.temperature = temperature
         self.max_tokens = max_tokens
-        self._client = None
+
+        # Clients
+        self._gemini_client: Optional[GeminiClient] = None
+        self._ollama_client = None
+
+        # Track availability
+        self._gemini_available: Optional[bool] = None
 
     @property
-    def client(self):
+    def gemini(self) -> GeminiClient:
+        """Get Gemini client."""
+        if self._gemini_client is None:
+            self._gemini_client = GeminiClient(
+                api_key=self.gemini_api_key,
+                model=self.gemini_model,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
+            )
+        return self._gemini_client
+
+    @property
+    def ollama(self):
         """Get Ollama async client."""
-        if self._client is None:
-            self._client = ollama.AsyncClient(host=self.host)
-        return self._client
+        if self._ollama_client is None:
+            self._ollama_client = ollama.AsyncClient(host=self.ollama_host)
+        return self._ollama_client
+
+    async def _is_gemini_available(self) -> bool:
+        """Check if Gemini is available and configured."""
+        if not self.gemini_api_key:
+            return False
+        if self._gemini_available is not None:
+            return self._gemini_available
+        try:
+            self._gemini_available = await self.gemini.is_available()
+            return self._gemini_available
+        except Exception:
+            self._gemini_available = False
+            return False
+
+    async def _generate_with_ollama(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        temperature: float = None,
+        max_tokens: int = None,
+    ) -> LLMResponse:
+        """Generate using Ollama (fallback)."""
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        response = await self.ollama.chat(
+            model=self.ollama_model,
+            messages=messages,
+            options={
+                "temperature": temperature or self.temperature,
+                "num_predict": max_tokens or self.max_tokens,
+            },
+        )
+
+        return LLMResponse(
+            content=response["message"]["content"],
+            model=response.get("model", self.ollama_model),
+            provider="ollama",
+            total_duration=response.get("total_duration"),
+            prompt_eval_count=response.get("prompt_eval_count"),
+            eval_count=response.get("eval_count"),
+        )
 
     async def generate(
         self,
@@ -77,43 +147,45 @@ class LLMClient:
         model: str = None,
     ) -> LLMResponse:
         """
-        Generate text from prompt.
+        Generate text from prompt. Uses Gemini first, falls back to Ollama.
 
         Args:
             prompt: User prompt
             system_prompt: Optional system prompt
             temperature: Override temperature
             max_tokens: Override max tokens
-            model: Override model
+            model: Override model (ignored for unified client)
 
         Returns:
             LLMResponse with generated text
         """
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        # Try Gemini first
+        if await self._is_gemini_available():
+            try:
+                content = await self.gemini.generate(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+                return LLMResponse(
+                    content=content,
+                    model=self.gemini_model,
+                    provider="gemini",
+                )
+            except Exception as e:
+                logger.warning(f"Gemini generation failed, falling back to Ollama: {e}")
 
+        # Fallback to Ollama
         try:
-            response = await self.client.chat(
-                model=model or self.model,
-                messages=messages,
-                options={
-                    "temperature": temperature or self.temperature,
-                    "num_predict": max_tokens or self.max_tokens,
-                },
+            return await self._generate_with_ollama(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
             )
-
-            return LLMResponse(
-                content=response["message"]["content"],
-                model=response.get("model", self.model),
-                total_duration=response.get("total_duration"),
-                prompt_eval_count=response.get("prompt_eval_count"),
-                eval_count=response.get("eval_count"),
-            )
-
         except Exception as e:
-            logger.error(f"LLM generation failed: {e}")
+            logger.error(f"Both Gemini and Ollama failed: {e}")
             raise
 
     async def generate_stream(
@@ -135,14 +207,28 @@ class LLMClient:
         Yields:
             Text chunks as they are generated
         """
+        # Try Gemini first
+        if await self._is_gemini_available():
+            try:
+                async for chunk in self.gemini.generate_stream(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                ):
+                    yield chunk
+                return
+            except Exception as e:
+                logger.warning(f"Gemini streaming failed, falling back to Ollama: {e}")
+
+        # Fallback to Ollama
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
         try:
-            stream = await self.client.chat(
-                model=model or self.model,
+            stream = await self.ollama.chat(
+                model=self.ollama_model,
                 messages=messages,
                 stream=True,
                 options={"temperature": temperature or self.temperature},
@@ -170,16 +256,33 @@ class LLMClient:
         Returns:
             LLMResponse with generated reply
         """
+        # Try Gemini first
+        if await self._is_gemini_available():
+            try:
+                content = await self.gemini.chat(
+                    messages=messages,
+                    temperature=temperature,
+                )
+                return LLMResponse(
+                    content=content,
+                    model=self.gemini_model,
+                    provider="gemini",
+                )
+            except Exception as e:
+                logger.warning(f"Gemini chat failed, falling back to Ollama: {e}")
+
+        # Fallback to Ollama
         try:
-            response = await self.client.chat(
-                model=model or self.model,
+            response = await self.ollama.chat(
+                model=self.ollama_model,
                 messages=messages,
                 options={"temperature": temperature or self.temperature},
             )
 
             return LLMResponse(
                 content=response["message"]["content"],
-                model=response.get("model", self.model),
+                model=response.get("model", self.ollama_model),
+                provider="ollama",
                 total_duration=response.get("total_duration"),
                 prompt_eval_count=response.get("prompt_eval_count"),
                 eval_count=response.get("eval_count"),
@@ -190,21 +293,51 @@ class LLMClient:
             raise
 
     async def is_available(self) -> bool:
-        """Check if Ollama server is available."""
+        """Check if any LLM backend is available."""
+        # Check Gemini
+        gemini_ok = await self._is_gemini_available()
+        if gemini_ok:
+            return True
+
+        # Check Ollama
         try:
-            await self.client.list()
+            await self.ollama.list()
             return True
         except Exception:
             return False
 
     async def list_models(self) -> list[str]:
-        """List available models."""
+        """List available models from Ollama."""
         try:
-            response = await self.client.list()
+            response = await self.ollama.list()
             return [model["name"] for model in response.get("models", [])]
         except Exception as e:
             logger.error(f"Failed to list models: {e}")
             return []
+
+    async def get_provider_status(self) -> dict:
+        """Get status of both providers."""
+        gemini_ok = await self._is_gemini_available()
+
+        ollama_ok = False
+        try:
+            await self.ollama.list()
+            ollama_ok = True
+        except Exception:
+            pass
+
+        return {
+            "gemini": {
+                "available": gemini_ok,
+                "model": self.gemini_model,
+            },
+            "ollama": {
+                "available": ollama_ok,
+                "model": self.ollama_model,
+                "host": self.ollama_host,
+            },
+            "primary": "gemini" if gemini_ok else "ollama" if ollama_ok else None,
+        }
 
 
 # Default instance

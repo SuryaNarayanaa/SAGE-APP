@@ -1,6 +1,7 @@
 """
 Entity extractor using LLM for named entity recognition.
 Extracts entities and relationships from text chunks.
+Uses unified LLM client (Gemini primary, Ollama fallback).
 """
 
 import asyncio
@@ -10,9 +11,8 @@ import json
 import re
 import hashlib
 
-import ollama
-
 from ..config.settings import settings
+from ..generation.llm_client import LLMClient, llm_client
 from .models import Entity, Triple, EntityType, RelationType
 
 
@@ -52,29 +52,19 @@ JSON Response:"""
 class EntityExtractor:
     """
     Extracts entities and relationships from text using LLM.
-    Uses Ollama for local LLM inference.
+    Uses unified LLM client with Gemini as primary and Ollama as fallback.
     """
 
-    def __init__(self, model: str = None, host: str = None, max_retries: int = 3):
+    def __init__(self, llm: LLMClient = None, max_retries: int = 3):
         """
         Initialize entity extractor.
 
         Args:
-            model: Ollama model name
-            host: Ollama server host
+            llm: LLM client instance (uses default if not provided)
             max_retries: Maximum retry attempts
         """
-        self.model = model or settings.ollama_model
-        self.host = host or settings.ollama_host
+        self.llm = llm or llm_client
         self.max_retries = max_retries
-        self._client = None
-
-    @property
-    def client(self):
-        """Get Ollama client."""
-        if self._client is None:
-            self._client = ollama.AsyncClient(host=self.host)
-        return self._client
 
     def _generate_entity_id(self, name: str, entity_type: str) -> str:
         """Generate a unique ID for an entity."""
@@ -112,13 +102,15 @@ class EntityExtractor:
 
         for attempt in range(self.max_retries):
             try:
-                response = await self.client.chat(
-                    model=self.model,
-                    messages=[{"role": "user", "content": prompt}],
-                    options={"temperature": 0.1},
+                # Use the unified LLM client
+                response = await self.llm.generate(
+                    prompt=prompt,
+                    temperature=0.1,
+                    max_tokens=2048,
                 )
 
-                content = response["message"]["content"]
+                content = response.content
+                logger.debug(f"Entity extraction using {response.provider}/{response.model}")
 
                 # Parse JSON response
                 entities, triples = self._parse_response(

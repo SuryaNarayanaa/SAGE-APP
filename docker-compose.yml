@@ -55,6 +55,8 @@ services:
     ports:
       - "8000:8000"
     environment:
+      - GEMINI_API_KEY=AIzaSyB94P3Lqs40LVylmJXqeZkpWPXG3Raxgh0
+      - GEMINI_MODEL=gemini-2.0-flash-lite
       - NEO4J_URI=bolt://neo4j:7687
       - NEO4J_USER=neo4j
       - NEO4J_PASSWORD=password123
@@ -68,7 +70,7 @@ services:
                                                            
     networks:
       - sage-network
-    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 
 networks:
   sage-network:

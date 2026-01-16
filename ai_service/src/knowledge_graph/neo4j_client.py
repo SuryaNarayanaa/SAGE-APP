@@ -22,6 +22,7 @@ from .models import (
     GraphQueryResult,
 )
 
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,17 @@ class Neo4jClient:
         self.password = password or settings.neo4j_password
         self.database = database or settings.neo4j_database
         self._driver: Optional[AsyncDriver] = None
+
+    def _convert_node(self, node: dict) -> dict:
+        """Convert Neo4j types to standard Python types."""
+        converted = {}
+        for k, v in node.items():
+            # Handle Neo4j DateTime (has isoformat method)
+            if hasattr(v, "isoformat"):
+                converted[k] = v.isoformat()
+            else:
+                converted[k] = v
+        return converted
 
     async def connect(self) -> None:
         """Establish connection to Neo4j."""
@@ -131,6 +143,7 @@ class Neo4jClient:
             file_type: $file_type,
             convex_document_id: $convex_document_id,
             convex_storage_id: $convex_storage_id,
+            user_id: $user_id,
             title: $title,
             author: $author,
             description: $description,
@@ -155,17 +168,29 @@ class Neo4jClient:
             result = await session.run(query, id=document_id)
             record = await result.single()
             if record:
-                return SourceDocument(**dict(record["d"]))
+                # Use _convert_node to handle Neo4j DateTime before Pydantic validation
+                data = self._convert_node(dict(record["d"]))
+                return SourceDocument(**data)
         return None
 
-    async def get_all_documents(self, limit: int = 50) -> list[SourceDocument]:
+    async def get_all_documents(
+        self, user_id: Optional[str] = None, limit: int = 50
+    ) -> list[SourceDocument]:
         """Get all documents ordered by creation time."""
-        query = "MATCH (d:SourceDocument) RETURN d ORDER BY d.created_at DESC LIMIT $limit"
+        if user_id:
+            query = "MATCH (d:SourceDocument {user_id: $user_id}) RETURN d ORDER BY d.created_at DESC LIMIT $limit"
+            params = {"user_id": user_id, "limit": limit}
+        else:
+            query = "MATCH (d:SourceDocument) RETURN d ORDER BY d.created_at DESC LIMIT $limit"
+            params = {"limit": limit}
+
         async with self.session() as session:
-            result = await session.run(query, limit=limit)
+            result = await session.run(query, **params)
             documents = []
             async for record in result:
-                documents.append(SourceDocument(**dict(record["d"])))
+                # Use _convert_node to handle Neo4j DateTime before Pydantic validation
+                data = self._convert_node(dict(record["d"]))
+                documents.append(SourceDocument(**data))
             return documents
 
     async def update_document_status(self, document_id: str, status: str, **kwargs) -> None:
@@ -240,7 +265,9 @@ class Neo4jClient:
             result = await session.run(query, document_id=document_id)
             chunks = []
             async for record in result:
-                chunks.append(ContentChunk(**dict(record["c"])))
+                # Use _convert_node to handle Neo4j DateTime
+                data = self._convert_node(dict(record["c"]))
+                chunks.append(ContentChunk(**data))
             return chunks
 
     # ==================== Entity Operations ====================
@@ -355,7 +382,7 @@ class Neo4jClient:
             )
             results = []
             async for record in result:
-                chunk = ContentChunk(**dict(record["node"]))
+                chunk = ContentChunk(**self._convert_node(dict(record["node"])))
                 score = record["score"]
                 results.append((chunk, score))
             return results
@@ -392,7 +419,8 @@ class Neo4jClient:
             async for record in result:
                 for entity in [record["start"], record["related"]]:
                     if entity["id"] not in seen_ids:
-                        nodes.append(Entity(**dict(entity)))
+                        data = self._convert_node(dict(entity))
+                        nodes.append(Entity(**data))
                         seen_ids.add(entity["id"])
 
             return GraphQueryResult(nodes=nodes, relationships=relationships)
@@ -430,8 +458,8 @@ class Neo4jClient:
             result = await session.run(query, chunk_id=chunk_id)
             record = await result.single()
             if record:
-                context["chunk"] = ContentChunk(**dict(record["c"]))
-                context["document"] = SourceDocument(**dict(record["d"]))
+                context["chunk"] = ContentChunk(**self._convert_node(dict(record["c"])))
+                context["document"] = SourceDocument(**self._convert_node(dict(record["d"])))
 
             if include_adjacent and context["chunk"]:
                 # Get adjacent chunks
@@ -447,7 +475,9 @@ class Neo4jClient:
                     next_idx=context["chunk"].chunk_index + 1,
                 )
                 async for adj_record in adj_result:
-                    context["adjacent_chunks"].append(ContentChunk(**dict(adj_record["c"])))
+                    context["adjacent_chunks"].append(
+                        ContentChunk(**self._convert_node(dict(adj_record["c"])))
+                    )
 
             if include_entities:
                 # Get mentioned entities
@@ -457,7 +487,7 @@ class Neo4jClient:
                 """
                 ent_result = await session.run(ent_query, chunk_id=chunk_id)
                 async for ent_record in ent_result:
-                    context["entities"].append(Entity(**dict(ent_record["e"])))
+                    context["entities"].append(Entity(**self._convert_node(dict(ent_record["e"]))))
 
         return context
 
@@ -484,7 +514,7 @@ class Neo4jClient:
             result = await session.run(query, query_text=query_text, limit=limit)
             results = []
             async for record in result:
-                chunk = ContentChunk(**dict(record["node"]))
+                chunk = ContentChunk(**self._convert_node(dict(record["node"])))
                 score = record["score"]
                 results.append((chunk, score))
             return results

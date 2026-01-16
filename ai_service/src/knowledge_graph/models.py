@@ -111,6 +111,7 @@ class SourceDocument(BaseModel):
     # Convex reference
     convex_document_id: Optional[str] = None
     convex_storage_id: Optional[str] = None
+    user_id: Optional[str] = None
 
     # Metadata
     title: Optional[str] = None
@@ -126,8 +127,13 @@ class SourceDocument(BaseModel):
     entity_count: int = 0
 
     # Timestamps
-    created_at: datetime = Field(default_factory=datetime.now)
+    created_at: Optional[datetime] = Field(default_factory=datetime.now)
     processed_at: Optional[datetime] = None
+
+    model_config = {
+        "arbitrary_types_allowed": True,
+        "json_encoders": {datetime: lambda v: v.isoformat()},
+    }
 
 
 class Triple(BaseModel):

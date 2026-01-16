@@ -9,11 +9,14 @@ import {
   Activity,
   AlertTriangle,
   ChevronRight,
-  ZoomIn
+  ZoomIn,
+  Loader2,
+  FileSearch
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
+import { useDocument, useDocumentGraph, useDocumentChunks } from "@/hooks/useAPI"
 
 interface DocumentDetailProps {
   documentId: string
@@ -23,23 +26,52 @@ interface DocumentDetailProps {
 export function DocumentDetail({ documentId, onBack }: DocumentDetailProps) {
   const [activeTab, setActiveTab] = React.useState<"viewer" | "graph">("viewer")
 
-  // Mock document data
-  const doc = {
-    id: documentId,
-    name: "Q4 Finance Report.pdf",
-    type: "PDF",
-    size: "2.4 MB",
-    status: "Completed",
-    pages: 24,
-    uploadedBy: "John Doe",
-    uploadedAt: "Jan 14, 2026",
-    entities: [
-      { name: "Revenue Growth", type: "Concept", frequency: 12 },
-      { name: "Operational Efficiency", type: "Concept", frequency: 8 },
-      { name: "Market Expansion", type: "Concept", frequency: 5 },
-      { name: "SAGE Beta", type: "Product", frequency: 3 },
-      { name: "Europe", type: "Location", frequency: 2 },
-    ]
+  const { document: apiDoc, isLoading: docLoading, error: docError } = useDocument(documentId);
+  const { graphData, isLoading: graphLoading } = useDocumentGraph(documentId);
+  const { chunks, isLoading: chunksLoading } = useDocumentChunks(documentId);
+
+  const doc = React.useMemo(() => {
+    if (!apiDoc) return null;
+    
+    // Transform API entities to UI format
+    const entities = graphData?.nodes
+      ?.filter((n: any) => n.type !== 'document' && n.type !== 'chunk')
+      ?.map((n: any) => ({
+        name: n.label,
+        type: n.type,
+        frequency: 1 
+      })) || [];
+
+    return {
+      id: apiDoc.document_id,
+      name: apiDoc.filename,
+      type: apiDoc.filename.split('.').pop()?.toUpperCase() || 'FILE',
+      size: apiDoc.chunk_count > 0 ? `${(apiDoc.chunk_count * 0.5).toFixed(1)} KB` : "Unknown", 
+      status: apiDoc.status,
+      pages: apiDoc.chunk_count || 1, 
+      uploadedBy: "User",
+      uploadedAt: apiDoc.created_at ? new Date(apiDoc.created_at).toLocaleDateString() : "Unknown",
+      entities: entities
+    };
+  }, [apiDoc, graphData]);
+
+  if (docLoading) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground">
+        <Loader2 className="w-6 h-6 animate-spin mr-2" />
+        Loading document details...
+      </div>
+    )
+  }
+
+  if (docError || !doc) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-4">
+        <AlertTriangle className="w-8 h-8 text-destructive" />
+        <p>Failed to load document: {docError || "Document not found"}</p>
+        <Button onClick={onBack} variant="outline">Go Back</Button>
+      </div>
+    )
   }
 
   return (
@@ -57,8 +89,16 @@ export function DocumentDetail({ documentId, onBack }: DocumentDetailProps) {
             <div>
               <div className="flex items-center gap-3">
                 <h2 className="text-lg font-semibold tracking-tight text-foreground">{doc.name}</h2>
-                <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 text-[10px] uppercase font-medium tracking-wide font-mono">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className={cn(
+                  "flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] uppercase font-medium tracking-wide font-mono",
+                  doc.status === "completed" ? "bg-emerald-500/10 text-emerald-500" : 
+                  doc.status === "processing" ? "bg-amber-500/10 text-amber-500" : "bg-destructive/10 text-destructive"
+                )}>
+                  <span className={cn(
+                    "w-1.5 h-1.5 rounded-full",
+                    doc.status === "completed" ? "bg-emerald-500" : 
+                    doc.status === "processing" ? "bg-amber-500 animate-pulse" : "bg-destructive"
+                  )} />
                   {doc.status}
                 </span>
               </div>
@@ -111,42 +151,49 @@ export function DocumentDetail({ documentId, onBack }: DocumentDetailProps) {
             </div>
           </div>
 
-          <div className="flex-1 overflow-auto bg-muted/10 flex items-center justify-center p-8 relative">
+          <div className="flex-1 overflow-auto bg-muted/10 flex items-start justify-center p-8 relative">
             {/* Background Pattern */}
             <div className="absolute inset-0 opacity-[0.03] pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 1px 1px, currentColor 1px, transparent 0)', backgroundSize: '24px 24px' }} />
 
             {activeTab === "viewer" ? (
-              <div className="w-full max-w-3xl aspect-[1/1.414] bg-background shadow-xl border border-border/40 rounded-sm flex flex-col relative z-10">
-                {/* Mock PDF Content */}
-                <div className="h-16 border-b border-border/20 flex items-center px-8 bg-muted/5">
-                   <div className="w-24 h-4 bg-muted/40 rounded animate-pulse" />
+              <div className="w-full max-w-3xl bg-background shadow-xl border border-border/40 rounded-sm flex flex-col relative z-10 min-h-full">
+                {/* Header */}
+                <div className="h-12 border-b border-border/20 flex items-center px-6 bg-muted/5 shrink-0">
+                    <span className="text-[10px] font-mono text-muted-foreground uppercase tracking-widest">{doc.name} - Extracted Content</span>
                 </div>
-                <div className="p-12 space-y-6 opacity-80">
-                  <div className="h-8 w-3/4 bg-foreground/10 rounded" />
-                  <div className="space-y-3 pt-4">
-                    <div className="h-3 w-full bg-foreground/5 rounded" />
-                    <div className="h-3 w-full bg-foreground/5 rounded" />
-                    <div className="h-3 w-5/6 bg-foreground/5 rounded" />
-                  </div>
-                  
-                  {/* Highlight Overlay Mockup */}
-                  <div className="relative p-4 rounded bg-primary/5 border border-primary/20 my-6 backdrop-blur-sm">
-                    <div className="absolute top-2 right-2 flex gap-1">
-                       <span className="w-2 h-2 rounded-full bg-primary/40 animate-pulse" />
+                
+                <div className="p-10 space-y-6">
+                  {chunksLoading ? (
+                    <div className="flex flex-col items-center justify-center py-20 gap-4">
+                      <Loader2 className="w-8 h-8 animate-spin text-primary/40" />
+                      <p className="text-sm font-mono text-muted-foreground animate-pulse">Reconstructing document layers...</p>
                     </div>
-                    <div className="h-24 w-full flex items-center justify-center">
-                        <span className="text-xs text-primary font-medium flex items-center gap-2 font-mono uppercase tracking-widest">
-                           <Activity className="w-3 h-3" /> 
-                           Analysis Active
-                        </span>
+                  ) : chunks && chunks.length > 0 ? (
+                    <div className="prose prose-sm dark:prose-invert max-w-none font-sans leading-relaxed text-foreground/80">
+                      {chunks.map((chunk, i) => (
+                        <div key={chunk.id} className="mb-8 relative group/chunk">
+                          <span className="absolute -left-6 top-0 text-[9px] font-mono text-muted-foreground/40 opacity-0 group-hover/chunk:opacity-100 transition-opacity">
+                            {String(i + 1).padStart(2, '0')}
+                          </span>
+                          <p>{chunk.content}</p>
+                        </div>
+                      ))}
                     </div>
-                  </div>
-
-                  <div className="space-y-3">
-                    <div className="h-3 w-full bg-foreground/5 rounded" />
-                    <div className="h-3 w-full bg-foreground/5 rounded" />
-                    <div className="h-3 w-2/3 bg-foreground/5 rounded" />
-                  </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-20 text-center gap-4">
+                      <div className="w-16 h-16 rounded-full bg-muted/50 flex items-center justify-center">
+                        <FileSearch className="w-8 h-8 text-muted-foreground/40" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium">No text content available</p>
+                        <p className="text-xs text-muted-foreground mt-1 max-w-[200px]">
+                          {doc.status === "processing" 
+                            ? "Document is still being processed. Content will appear once extraction is complete."
+                            : "We couldn't extract any readable text from this document."}
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -156,12 +203,15 @@ export function DocumentDetail({ documentId, onBack }: DocumentDetailProps) {
                 </div>
                 <p className="text-sm font-medium font-mono uppercase tracking-widest">Graph Cortex</p>
                 <p className="text-xs opacity-60 mt-1">Interactive visualization node</p>
+                {graphLoading && <p className="text-[10px] mt-4 animate-pulse">Fetching neural map...</p>}
               </div>
             )}
           </div>
           
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-background/90 backdrop-blur shadow-lg border border-border/40 rounded-full px-4 py-1.5 text-[10px] font-medium flex items-center gap-4 z-20">
-            <span className="text-muted-foreground hover:text-foreground cursor-pointer transition-colors font-mono">P. 1 / {doc.pages}</span>
+            <span className="text-muted-foreground hover:text-foreground cursor-pointer transition-colors font-mono">
+              {chunks ? `${chunks.length} Chunks` : `P. 1 / ${doc.pages}`}
+            </span>
             <div className="w-px h-3 bg-border/60" />
             <span className="flex items-center gap-1.5 text-primary cursor-pointer hover:underline decoration-primary/30 underline-offset-2 font-mono">
                <ZoomIn className="w-3 h-3" />

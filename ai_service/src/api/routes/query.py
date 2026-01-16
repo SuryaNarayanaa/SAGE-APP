@@ -9,10 +9,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 import logging
 import json
+import asyncio
 
 from ...retrieval.hybrid_retriever import hybrid_retriever, RetrievalSource
 from ...generation.synthesizer import synthesizer
 from ...knowledge_graph.neo4j_client import neo4j_client
+from ...services.convex_client import convex_client
 
 
 logger = logging.getLogger(__name__)
@@ -23,9 +25,21 @@ class QueryRequest(BaseModel):
     """Request for RAG query."""
 
     question: str = Field(..., description="User question")
-    document_ids: Optional[List[str]] = Field(
-        None, description="Filter to specific documents"
-    )
+    query_id: Optional[str] = Field(None, description="Convex Query ID for tracking")
+    document_ids: Optional[List[str]] = Field(None, description="Filter to specific documents")
+    use_web_search: bool = Field(True, description="Include web search")
+    max_contexts: int = Field(10, description="Maximum context chunks to use")
+    stream: bool = Field(False, description="Stream the response")
+
+
+class NeuralQueryRequest(BaseModel):
+    """Request for advanced Neural Query."""
+
+    question: str = Field(..., description="User question")
+    query_id: Optional[str] = Field(None, description="Convex Query ID for tracking")
+    document_ids: Optional[List[str]] = Field(None, description="Filter to specific documents")
+    expand_query: bool = Field(True, description="Enable query expansion")
+    rerank: bool = Field(True, description="Enable cross-encoder reranking")
     use_web_search: bool = Field(True, description="Include web search")
     max_contexts: int = Field(10, description="Maximum context chunks to use")
     stream: bool = Field(False, description="Stream the response")
@@ -35,13 +49,10 @@ class SearchRequest(BaseModel):
     """Request for search without answer generation."""
 
     query: str = Field(..., description="Search query")
+    query_id: Optional[str] = Field(None, description="Convex Query ID for tracking")
     top_k: int = Field(10, description="Number of results")
-    search_type: str = Field(
-        "hybrid", description="Search type: vector, graph, web, or hybrid"
-    )
-    document_ids: Optional[List[str]] = Field(
-        None, description="Filter to specific documents"
-    )
+    search_type: str = Field("hybrid", description="Search type: vector, graph, web, or hybrid")
+    document_ids: Optional[List[str]] = Field(None, description="Filter to specific documents")
 
 
 class EntitySearchRequest(BaseModel):
@@ -110,7 +121,96 @@ async def ask_question(request: QueryRequest):
         )
 
         # Format response
-        return QueryResponse(
+        response = QueryResponse(
+            question=answer.question,
+            answer=answer.answer,
+            citations=[
+                CitationResponse(
+                    index=c.index,
+                    source_type=c.source_type,  # Already a string
+                    snippet=c.content_snippet,
+                    document_id=c.document_id,
+                    chunk_id=c.chunk_id,
+                    page_number=c.page_number,
+                    timestamp_start=c.timestamp_start,
+                    timestamp_end=c.timestamp_end,
+                    url=c.url,
+                )
+                for c in answer.citations
+            ],
+            confidence=answer.confidence,
+            web_answer=answer.web_answer,
+        )
+
+        # Save to Convex if query_id provided
+        if request.query_id:
+            asyncio.create_task(
+                convex_client.save_query_result(
+                    query_id=request.query_id,
+                    answer=answer.answer,
+                    metadata={
+                        "retrievalMethod": "hybrid",
+                        "chunksUsed": len(answer.citations),
+                        "confidence": answer.confidence,
+                        "model": answer.model,
+                    },
+                )
+            )
+            # Also save citations
+            asyncio.create_task(
+                convex_client.save_citations(
+                    query_id=request.query_id,
+                    citations=[
+                        {
+                            "source_type": c.source_type,
+                            "snippet": c.content_snippet,
+                            "document_id": c.document_id,
+                            "chunk_id": c.chunk_id,
+                            "page_number": c.page_number,
+                            "timestamp_start": c.timestamp_start,
+                            "timestamp_end": c.timestamp_end,
+                            "url": c.url,
+                            "score": answer.confidence,  # Use overall confidence as proxy for relevance if not available per citation
+                        }
+                        for c in answer.citations
+                    ],
+                )
+            )
+
+        return response
+
+    except Exception as e:
+        logger.exception(f"Query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/neural-query", response_model=QueryResponse)
+async def neural_query(request: NeuralQueryRequest):
+    """
+    Advanced Neural Query with expansion and reranking.
+
+    Provides the highest quality answers by expanding the query
+    into multiple search variants and reranking the results.
+    """
+    try:
+        # Perform neural search
+        search_result = await hybrid_retriever.search_neural(
+            query=request.question,
+            expand=request.expand_query,
+            rerank=request.rerank,
+            document_ids=request.document_ids,
+            top_k=request.max_contexts,
+        )
+
+        # Generate answer
+        answer = await synthesizer.synthesize(
+            question=request.question,
+            search_result=search_result,
+            max_contexts=request.max_contexts,
+        )
+
+        # Format response
+        response = QueryResponse(
             question=answer.question,
             answer=answer.answer,
             citations=[
@@ -131,8 +231,100 @@ async def ask_question(request: QueryRequest):
             web_answer=answer.web_answer,
         )
 
+        # Save to Convex if query_id provided
+        if request.query_id:
+            asyncio.create_task(
+                convex_client.save_query_result(
+                    query_id=request.query_id,
+                    answer=answer.answer,
+                    metadata={
+                        "retrievalMethod": "neural",
+                        "chunksUsed": len(answer.citations),
+                        "confidence": answer.confidence,
+                        "model": answer.model,
+                        "expanded": request.expand_query,
+                        "reranked": request.rerank,
+                    },
+                )
+            )
+            # Also save citations
+            asyncio.create_task(
+                convex_client.save_citations(
+                    query_id=request.query_id,
+                    citations=[
+                        {
+                            "source_type": c.source_type,
+                            "snippet": c.content_snippet,
+                            "document_id": c.document_id,
+                            "chunk_id": c.chunk_id,
+                            "page_number": c.page_number,
+                            "timestamp_start": c.timestamp_start,
+                            "timestamp_end": c.timestamp_end,
+                            "url": c.url,
+                            "score": answer.confidence,
+                        }
+                        for c in answer.citations
+                    ],
+                )
+            )
+
+        return response
+
     except Exception as e:
-        logger.exception(f"Query failed: {e}")
+        logger.exception(f"Neural Query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/global-search", response_model=SearchResultResponse)
+async def global_search(request: SearchRequest):
+    """
+    Comprehensive Global Search across all data sources.
+
+    Searches Vector index, Knowledge Graph, and Web (if enabled)
+    to find the most relevant information across the entire workspace.
+    """
+    try:
+        # Global search uses hybrid retriever with reranking enabled by default
+        result = await hybrid_retriever.search_neural(
+            query=request.query,
+            expand=True,
+            rerank=True,
+            document_ids=request.document_ids,
+            top_k=request.top_k,
+        )
+
+        results = [
+            {
+                "content": ctx.content,
+                "source": ctx.source.value,
+                "score": ctx.score,
+                "document_id": ctx.document_id,
+                "chunk_id": ctx.chunk_id,
+                "page_number": ctx.page_number,
+                "url": ctx.url,
+                "metadata": ctx.metadata,
+            }
+            for ctx in result.contexts
+        ]
+
+        # Save to Convex if query_id provided
+        if request.query_id:
+            asyncio.create_task(
+                convex_client.save_query_result(
+                    query_id=request.query_id,
+                    answer="Global search results provided in metadata",
+                    status="completed",
+                    metadata={
+                        "retrievalMethod": "global_search",
+                        "resultsCount": len(results),
+                    },
+                )
+            )
+
+        return SearchResultResponse(query=request.query, results=results, total_count=len(results))
+
+    except Exception as e:
+        logger.exception(f"Global search failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -241,9 +433,7 @@ async def search(request: SearchRequest):
         elif request.search_type == "web":
             from ...retrieval.web_search import web_retriever
 
-            result = await web_retriever.search(
-                query=request.query, max_results=request.top_k
-            )
+            result = await web_retriever.search(query=request.query, max_results=request.top_k)
             results = [
                 {
                     "title": r.title,
@@ -259,9 +449,7 @@ async def search(request: SearchRequest):
                 status_code=400, detail=f"Unknown search type: {request.search_type}"
             )
 
-        return SearchResultResponse(
-            query=request.query, results=results, total_count=len(results)
-        )
+        return SearchResultResponse(query=request.query, results=results, total_count=len(results))
 
     except HTTPException:
         raise

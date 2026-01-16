@@ -53,6 +53,16 @@ async def check_ollama_connection() -> bool:
         return False
 
 
+async def check_llm_providers() -> dict:
+    """Check status of all LLM providers."""
+    try:
+        from ..generation.llm_client import llm_client
+
+        return await llm_client.get_provider_status()
+    except Exception:
+        return {"gemini": {"available": False}, "ollama": {"available": False}, "primary": None}
+
+
 async def preload_models():
     """Preload models for faster cold starts."""
     try:
@@ -83,12 +93,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"✗ Neo4j connection failed: {e}")
 
-    # Check Ollama connection
-    ollama_available = await check_ollama_connection()
-    if ollama_available:
-        logger.info("✓ Ollama LLM available")
+    # Check LLM providers (Gemini primary, Ollama fallback)
+    llm_status = await check_llm_providers()
+    if llm_status.get("primary") == "gemini":
+        logger.info(f"✓ Gemini LLM available (model: {llm_status['gemini'].get('model')})")
+    elif llm_status.get("primary") == "ollama":
+        logger.info(
+            f"✓ Ollama LLM available as fallback (model: {llm_status['ollama'].get('model')})"
+        )
+        logger.warning("✗ Gemini not available, using Ollama fallback")
     else:
-        logger.warning("✗ Ollama not available")
+        logger.warning("✗ No LLM provider available")
 
     # Create data directories
     for dir_path in [settings.upload_dir, settings.processed_dir, settings.temp_dir]:
@@ -181,15 +196,6 @@ Instrumentator().instrument(app).expose(app)
 
 # ==================== MIDDLEWARE ====================
 
-# CORS - configure appropriately for production
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 # Request validation
 app.add_middleware(RequestValidationMiddleware)
 
@@ -198,6 +204,17 @@ app.add_middleware(RequestLoggingMiddleware)
 
 # Rate limiting
 app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
+
+# CORS - configure appropriately for production
+# MUST be added last to be the outermost middleware, ensuring it handles
+# responses from other middlewares (like rate limiting)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ==================== ERROR HANDLERS ====================
@@ -264,12 +281,10 @@ async def health_check():
         health["services"]["neo4j"] = {"status": "disconnected", "error": str(e)}
         health["status"] = "degraded"
 
-    # Check Ollama
-    ollama_available = await check_ollama_connection()
-    if ollama_available:
-        health["services"]["ollama"] = {"status": "available"}
-    else:
-        health["services"]["ollama"] = {"status": "unavailable"}
+    # Check LLM providers (Gemini primary, Ollama fallback)
+    llm_status = await check_llm_providers()
+    health["services"]["llm"] = llm_status
+    if not llm_status.get("primary"):
         health["status"] = "degraded"
 
     # Cache stats
@@ -277,6 +292,7 @@ async def health_check():
 
     # Configuration (non-sensitive)
     health["config"] = {
+        "gemini_model": settings.gemini_model,
         "ollama_host": settings.ollama_host,
         "ollama_model": settings.ollama_model,
         "embedding_model": settings.embedding_model,

@@ -3,7 +3,7 @@ Graph-based search retrieval using Neo4j graph traversal.
 Leverages entity relationships for contextual retrieval.
 """
 
-from typing import Optional
+from typing import Optional, Any
 from dataclasses import dataclass, field
 import logging
 
@@ -32,7 +32,10 @@ class GraphSearchRetriever:
     """
 
     def __init__(
-        self, neo4j: Neo4jClient = None, max_depth: int = None, max_results: int = 50
+        self,
+        neo4j: Optional[Neo4jClient] = None,
+        max_depth: Optional[int] = None,
+        max_results: int = 50,
     ):
         """
         Initialize graph search retriever.
@@ -62,10 +65,11 @@ class GraphSearchRetriever:
         """
         depth = max_depth or self.max_depth
 
-        # First find the entity
+        # First find the entity using name match or fulltext search
         query = """
         MATCH (e:Entity)
         WHERE toLower(e.name) CONTAINS toLower($name)
+        OR any(alias IN e.aliases WHERE toLower(alias) CONTAINS toLower($name))
         RETURN e
         LIMIT 5
         """
@@ -73,13 +77,11 @@ class GraphSearchRetriever:
             result = await session.run(query, name=entity_name)
             entities = []
             async for record in result:
-                entities.append(Entity(**dict(record["e"])))
+                entities.append(Entity(**self.neo4j._convert_node(dict(record["e"]))))
 
         if not entities:
             logger.info(f"No entities found for: {entity_name}")
-            return GraphSearchResult(
-                query_context=f"No entities found for: {entity_name}"
-            )
+            return GraphSearchResult(query_context=f"No entities found for: {entity_name}")
 
         # Get chunks mentioning these entities
         chunks = []
@@ -95,7 +97,7 @@ class GraphSearchRetriever:
             async with self.neo4j.session() as session:
                 chunk_result = await session.run(chunk_query, entity_id=entity.id)
                 async for record in chunk_result:
-                    chunks.append(ContentChunk(**dict(record["c"])))
+                    chunks.append(ContentChunk(**self.neo4j._convert_node(dict(record["c"]))))
 
             # Get related entities if requested
             if include_related:
@@ -161,12 +163,12 @@ class GraphSearchRetriever:
         async with self.neo4j.session() as session:
             result = await session.run(query, **params)
             async for record in result:
-                entities.append(Entity(**dict(record["s"])))
-                entities.append(Entity(**dict(record["o"])))
+                entities.append(Entity(**self.neo4j._convert_node(dict(record["s"]))))
+                entities.append(Entity(**self.neo4j._convert_node(dict(record["o"]))))
 
                 for chunk_data in record["chunks"]:
                     if chunk_data:
-                        chunks.append(ContentChunk(**dict(chunk_data)))
+                        chunks.append(ContentChunk(**self.neo4j._convert_node(dict(chunk_data))))
 
                 paths.append(
                     {
@@ -238,8 +240,10 @@ class GraphSearchRetriever:
             if not record:
                 return GraphQueryResult()
 
-            chunks = [ContentChunk(**dict(c)) for c in record["chunks"]]
-            entities = [Entity(**dict(e)) for e in record["entities"] if e]
+            chunks = [ContentChunk(**self.neo4j._convert_node(dict(c))) for c in record["chunks"]]
+            entities = [
+                Entity(**self.neo4j._convert_node(dict(e))) for e in record["entities"] if e
+            ]
 
             return GraphQueryResult(chunks=chunks, nodes=entities)
 

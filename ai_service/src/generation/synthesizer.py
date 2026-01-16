@@ -133,17 +133,31 @@ class AnswerSynthesizer:
         start_time = time.time()
 
         # Prepare context and build citation mapping
-        context_text, citations = self._prepare_context(
-            search_result.contexts[:max_contexts]
-        )
+        context_text, citations = self._prepare_context(search_result.contexts[:max_contexts])
 
         if not context_text.strip():
-            return SynthesizedAnswer(
-                question=question,
-                answer="I couldn't find relevant information to answer your question.",
-                confidence=0.0,
-                context_used=0,
-            )
+            # If no context, try to answer generally but with a disclaimer
+            try:
+                response = await self.llm.generate(
+                    prompt=f"Answer the following user question. Note that no specific document context was found for this query.\n\nUser Question: {question}",
+                    system_prompt="You are SAGE, a helpful AI assistant. Answer the user's question. If it's a greeting, respond naturally. If it's a specific question that requires document context you don't have, politely explain that you couldn't find relevant information in the uploaded documents.",
+                    temperature=self.temperature,
+                )
+                return SynthesizedAnswer(
+                    question=question,
+                    answer=response.content,
+                    confidence=0.1,
+                    context_used=0,
+                    model=response.model,
+                )
+            except Exception as e:
+                logger.error(f"General answer synthesis failed: {e}")
+                return SynthesizedAnswer(
+                    question=question,
+                    answer="I couldn't find relevant information in your documents and encountered an error trying to answer generally.",
+                    confidence=0.0,
+                    context_used=0,
+                )
 
         # Format prompt
         system_prompt, user_prompt = format_rag_prompt(context_text, question)
@@ -183,9 +197,7 @@ class AnswerSynthesizer:
                 confidence=0.0,
             )
 
-    def _prepare_context(
-        self, contexts: list[RetrievedContext]
-    ) -> tuple[str, list[Citation]]:
+    def _prepare_context(self, contexts: list[RetrievedContext]) -> tuple[str, list[Citation]]:
         """
         Prepare context text with citation markers.
 
@@ -202,9 +214,7 @@ class AnswerSynthesizer:
             source_label = f"[{index}]"
             if ctx.source == RetrievalSource.WEB and ctx.url:
                 source_label += (
-                    f" (Web: {ctx.url[:40]}...)"
-                    if len(ctx.url) > 40
-                    else f" (Web: {ctx.url})"
+                    f" (Web: {ctx.url[:40]}...)" if len(ctx.url) > 40 else f" (Web: {ctx.url})"
                 )
             elif ctx.page_number:
                 source_label += f" (Page {ctx.page_number})"
@@ -232,9 +242,7 @@ class AnswerSynthesizer:
 
         return "\n\n".join(context_parts), citations
 
-    def _extract_used_citations(
-        self, answer: str, all_citations: list[Citation]
-    ) -> list[Citation]:
+    def _extract_used_citations(self, answer: str, all_citations: list[Citation]) -> list[Citation]:
         """
         Extract citations that were actually used in the answer.
 
@@ -278,9 +286,7 @@ class AnswerSynthesizer:
             return 0.3  # Low confidence if no citations
 
         # Factors for confidence
-        citation_factor = min(
-            len(used_citations) / 3, 1.0
-        )  # More citations = higher confidence
+        citation_factor = min(len(used_citations) / 3, 1.0)  # More citations = higher confidence
 
         # Source diversity
         source_types = set(c.source_type for c in used_citations)
@@ -288,9 +294,9 @@ class AnswerSynthesizer:
 
         # Average context scores
         if search_result.contexts:
-            avg_score = sum(
-                c.score for c in search_result.contexts[: len(used_citations)]
-            ) / len(used_citations)
+            avg_score = sum(c.score for c in search_result.contexts[: len(used_citations)]) / len(
+                used_citations
+            )
         else:
             avg_score = 0.5
 
@@ -312,12 +318,15 @@ class AnswerSynthesizer:
         Yields:
             Answer text chunks
         """
-        context_text, citations = self._prepare_context(
-            search_result.contexts[:max_contexts]
-        )
+        context_text, citations = self._prepare_context(search_result.contexts[:max_contexts])
 
         if not context_text.strip():
-            yield "I couldn't find relevant information to answer your question."
+            async for chunk in self.llm.generate_stream(
+                prompt=f"Answer the following user question. Note that no specific document context was found for this query.\n\nUser Question: {question}",
+                system_prompt="You are SAGE, a helpful AI assistant. Answer the user's question. If it's a greeting, respond naturally. If it's a specific question that requires document context you don't have, politely explain that you couldn't find relevant information in the uploaded documents.",
+                temperature=self.temperature,
+            ):
+                yield chunk
             return
 
         system_prompt, user_prompt = format_rag_prompt(context_text, question)

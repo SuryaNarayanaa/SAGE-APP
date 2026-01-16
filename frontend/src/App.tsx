@@ -22,7 +22,7 @@ export function App() {
   const { userId, isAuthenticated, isLoading: authLoading, login, logout } = useAuth()
   
   // Fetch user documents if authenticated
-  const documents = useUserDocuments(userId ?? undefined)
+  const { documents, refresh: refreshDocs } = useUserDocuments(userId ?? undefined)
   
   // Mock workspace stats for now
   const workspaceStats = { queryCount: 42 }
@@ -89,6 +89,7 @@ export function App() {
             onSelectDoc={handleSelectDoc}
             documentsData={documents}
             isLoading={documents === undefined}
+            onRefresh={refreshDocs}
           />
         )
       case "query": return <AskSage />

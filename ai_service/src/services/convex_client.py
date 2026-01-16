@@ -50,7 +50,12 @@ class ConvexClient:
     Handles storage downloads and mutation callbacks.
     """
 
-    def __init__(self, convex_url: str = None, deploy_key: str = None, timeout: int = 60):
+    def __init__(
+        self,
+        convex_url: Optional[str] = None,
+        deploy_key: Optional[str] = None,
+        timeout: int = 60,
+    ):
         """
         Initialize Convex client.
 
@@ -104,7 +109,9 @@ class ConvexClient:
             logger.error(f"Failed to get storage URL: {e}")
             return None
 
-    async def download_file(self, storage_id: str, output_dir: Path = None) -> Optional[Path]:
+    async def download_file(
+        self, storage_id: str, output_dir: Optional[Path] = None
+    ) -> Optional[Path]:
         """
         Download a file from Convex storage.
 
@@ -310,6 +317,78 @@ class ConvexClient:
             args["message"] = message
 
         result = await self.call_mutation("jobs:updateProgress", args)
+        return result is not None
+
+    async def save_query_result(
+        self,
+        query_id: str,
+        answer: str,
+        status: str = "completed",
+        metadata: Optional[dict] = None,
+    ) -> bool:
+        """
+        Save query result back to Convex.
+
+        Args:
+            query_id: Convex query ID
+            answer: Generated answer
+            status: Query status
+            metadata: Additional metadata (retrieval method, etc.)
+
+        Returns:
+            True if successful
+        """
+        import time
+
+        args = {
+            "queryId": query_id,
+            "answer": answer,
+            "status": status,
+        }
+        if metadata:
+            args["metadata"] = metadata
+
+        result = await self.call_mutation("queries:updateQuery", args)
+        return result is not None
+
+    async def save_citations(self, query_id: str, citations: list[dict]) -> bool:
+        """
+        Save query citations back to Convex.
+
+        Args:
+            query_id: Convex query ID
+            citations: List of citations to save
+
+        Returns:
+            True if successful
+        """
+        formatted_citations = []
+        for citation in citations:
+            formatted = {
+                "queryId": query_id,
+                "sourceType": citation.get("source_type", "unknown"),
+                "sourceFile": citation.get("source_file", "unknown"),
+                "snippet": citation.get("snippet", ""),
+                "relevanceScore": citation.get("score", 0.0),
+            }
+            if citation.get("document_id"):
+                formatted["documentId"] = citation["document_id"]
+            if citation.get("chunk_id"):
+                formatted["chunkId"] = citation["chunk_id"]
+            if citation.get("page_number") is not None:
+                formatted["pageNumber"] = citation["page_number"]
+            if citation.get("timestamp_start") is not None:
+                formatted["timestampStart"] = citation["timestamp_start"]
+            if citation.get("timestamp_end") is not None:
+                formatted["timestampEnd"] = citation["timestamp_end"]
+            if citation.get("url"):
+                formatted["url"] = citation["url"]
+
+            formatted_citations.append(formatted)
+
+        result = await self.call_mutation(
+            "citations:createCitations", {"citations": formatted_citations}
+        )
         return result is not None
 
 

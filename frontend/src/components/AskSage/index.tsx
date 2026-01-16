@@ -11,8 +11,6 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/providers/AuthProvider"
-import { useAction } from "convex/react"
-import { api } from "../../../../convex/_generated/api"
 
 /**
  * ASK SAGE COMPONENT - Connected to AI Service
@@ -48,7 +46,6 @@ export function AskSage({ documentIds }: AskSageProps) {
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
   
   const { userId, isAuthenticated } = useAuth()
-  const queryAI = useAction(api.actions.queryAI)
 
   // Suggested queries
   const suggestedQueries = [
@@ -88,12 +85,23 @@ export function AskSage({ documentIds }: AskSageProps) {
         return
       }
 
-      // Real AI query through Convex action
-      const result = await queryAI({
-        userId: userId.toString(),
-        question,
-        documentIds: documentIds as any,
-      })
+      // Real AI query via direct API
+      const response = await fetch("http://localhost:8000/query/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: userId.toString(),
+          question,
+          documentIds: documentIds,
+          useWebSearch
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(await response.text());
+      }
+
+      const result = await response.json();
 
       // Format sources from citations
       const sources = result.citations?.map((citation: any) => ({

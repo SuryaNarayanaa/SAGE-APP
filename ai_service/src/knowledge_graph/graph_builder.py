@@ -60,6 +60,7 @@ class GraphBuilder:
         document_id: str,
         filename: str,
         file_type: str,
+        user_id: Optional[str] = None,
         convex_document_id: Optional[str] = None,
         convex_storage_id: Optional[str] = None,
         extract_entities: bool = True,
@@ -72,6 +73,7 @@ class GraphBuilder:
             document_id: Unique document ID
             filename: Original filename
             file_type: File type
+            user_id: User who owns the document
             convex_document_id: Convex document reference
             convex_storage_id: Convex storage reference
             extract_entities: Whether to extract entities
@@ -88,6 +90,7 @@ class GraphBuilder:
             file_type=file_type,
             convex_document_id=convex_document_id,
             convex_storage_id=convex_storage_id,
+            user_id=user_id or result.metadata.get("user_id"),
             title=result.metadata.get("title"),
             author=result.metadata.get("author"),
             page_count=result.metadata.get("page_count"),
@@ -160,9 +163,7 @@ class GraphBuilder:
                     # Link entities to chunks
                     for entity in entities:
                         if entity.source_chunk_id:
-                            await self.neo4j.link_entity_to_chunk(
-                                entity.id, entity.source_chunk_id
-                            )
+                            await self.neo4j.link_entity_to_chunk(entity.id, entity.source_chunk_id)
 
                     # Create relationships from triples
                     for triple in triples:
@@ -267,9 +268,7 @@ class GraphBuilder:
 
         for i, chunk1 in enumerate(chunks):
             for chunk2 in chunks[i + 1 :]:
-                similarity = self.embedder.compute_similarity(
-                    chunk1.embedding, chunk2.embedding
-                )
+                similarity = self.embedder.compute_similarity(chunk1.embedding, chunk2.embedding)
 
                 if similarity >= similarity_threshold:
                     relationship = Relationship(
