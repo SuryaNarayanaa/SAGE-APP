@@ -47,12 +47,12 @@ export function AskSage({ documentIds }: AskSageProps) {
   
   const { userId, isAuthenticated } = useAuth()
 
-  // Suggested queries
+  // Suggested queries - generic examples for any knowledge base
   const suggestedQueries = [
-    "What are the key financial risks mentioned in the Q4 report?",
-    "Summarize the project roadmap for 2026",
-    "Find all mentions of 'Strategic AI' in my documents",
-    "Explain the relationship between the Alpha specs and the roadmap"
+    "What are the key topics in my documents?",
+    "Summarize the main findings across all sources",
+    "Find connections between entities in my knowledge base",
+    "What are the most frequently mentioned concepts?"
   ]
 
   // Auto scroll to bottom
@@ -72,14 +72,11 @@ export function AskSage({ documentIds }: AskSageProps) {
 
     try {
       if (!isAuthenticated || !userId) {
-        // Demo mode - simulate response
-        await new Promise(resolve => setTimeout(resolve, 1500))
+        // Not authenticated - show login required message
         setMessages(prev => [...prev, { 
           role: "assistant", 
-          content: `I've analyzed your Knowledge Base regarding "${question}".\n\nTo get real AI-powered answers, please log in first. The system will then use Neo4j graph search and vector embeddings to find relevant information from your documents.`,
-          sources: [
-            { name: "Demo Mode", snippet: "Login to enable full AI capabilities" }
-          ]
+          content: "Authentication required to query the knowledge base.\n\nPlease log in or continue as a guest to access SAGE's AI capabilities.",
+          error: true
         }])
         setIsProcessing(false)
         return
@@ -90,10 +87,10 @@ export function AskSage({ documentIds }: AskSageProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          userId: userId.toString(),
           question,
-          documentIds: documentIds,
-          useWebSearch
+          document_ids: documentIds,
+          use_web_search: useWebSearch,
+          max_contexts: 10
         })
       });
 
@@ -105,8 +102,8 @@ export function AskSage({ documentIds }: AskSageProps) {
 
       // Format sources from citations
       const sources = result.citations?.map((citation: any) => ({
-        name: citation.sourceFile || "Unknown Source",
-        page: citation.pageNumber,
+        name: citation.document_id || citation.source_type || "Source",
+        page: citation.page_number,
         snippet: citation.snippet,
         url: citation.url,
       })) || []
@@ -293,7 +290,7 @@ export function AskSage({ documentIds }: AskSageProps) {
           </div>
           <div className="text-center mt-3">
              <span className="text-[10px] text-muted-foreground/40 font-mono tracking-wider uppercase">
-               {isProcessing ? "Neural Processing..." : isAuthenticated ? "SAGE v2.0 • Neural Cortex Active" : "SAGE v2.0 • Demo Mode"}
+               {isProcessing ? "Neural Processing..." : isAuthenticated ? "SAGE v2.0 • Neural Cortex Active" : "SAGE v2.0 • Login Required"}
              </span>
           </div>
         </div>

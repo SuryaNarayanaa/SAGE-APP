@@ -77,7 +77,7 @@ export function Settings({ onLogout }: SettingsProps) {
                   </div>
                   <div className="space-y-1">
                     <h4 className="font-bold text-lg">{user?.name || "User"}</h4>
-                    <p className="text-sm text-muted-foreground">{user?.email || "user@sage.ai"}</p>
+                    <p className="text-sm text-muted-foreground">{user?.email || "Not signed in"}</p>
                     <div className="flex gap-2 pt-2">
                        <Badge variant="secondary" className="bg-primary/10 text-primary border-none text-[10px] px-2">Free Plan</Badge>
                        <Badge variant="outline" className="text-[10px] border-border/50">{user?.role || "User"}</Badge>

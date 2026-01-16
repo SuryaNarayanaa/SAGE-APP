@@ -446,3 +446,145 @@ async def get_graph_stats():
     except Exception as e:
         logger.exception(f"Stats query failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/full", response_model=GraphData)
+async def get_full_graph(
+    max_nodes: int = Query(200, ge=10, le=500, description="Maximum nodes to return"),
+    include_chunks: bool = Query(False, description="Include chunk nodes"),
+):
+    """
+    Get the full knowledge graph for visualization.
+
+    Returns all entities and their relationships up to max_nodes limit.
+    Primarily used for the graph explorer/insights page.
+    """
+    try:
+        nodes = []
+        links = []
+        seen_nodes = set()
+
+        # Get all entities with their relationships
+        if include_chunks:
+            query = """
+            MATCH (n)
+            WHERE n:Entity OR n:SourceDocument OR n:ContentChunk
+            WITH n
+            LIMIT $limit
+            OPTIONAL MATCH (n)-[r]-(m)
+            WHERE m:Entity OR m:SourceDocument OR m:ContentChunk
+            RETURN n, collect(DISTINCT {rel: type(r), target: m}) as connections
+            """
+        else:
+            query = """
+            MATCH (n)
+            WHERE n:Entity OR n:SourceDocument
+            WITH n
+            LIMIT $limit
+            OPTIONAL MATCH (n)-[r]-(m)
+            WHERE m:Entity OR m:SourceDocument
+            RETURN n, collect(DISTINCT {rel: type(r), target: m}) as connections
+            """
+
+        async with neo4j_client.session() as session:
+            result = await session.run(query, limit=max_nodes)
+
+            async for record in result:
+                node = record["n"]
+                connections = record["connections"]
+
+                node_id = node.get("id")
+                if not node_id or node_id in seen_nodes:
+                    continue
+
+                seen_nodes.add(node_id)
+
+                # Determine node type and properties
+                labels = list(node.labels) if hasattr(node, "labels") else []
+
+                if "Entity" in labels:
+                    entity_type = node.get("entity_type", "OTHER")
+                    nodes.append(
+                        GraphNode(
+                            id=node_id,
+                            label=node.get("name", "Unknown"),
+                            type=entity_type,
+                            size=1.0,
+                            color=ENTITY_COLORS.get(
+                                EntityType(entity_type)
+                                if entity_type in [e.value for e in EntityType]
+                                else EntityType.OTHER,
+                                ENTITY_COLORS[EntityType.OTHER],
+                            ),
+                            metadata={
+                                "description": node.get("description"),
+                            },
+                        )
+                    )
+                elif "SourceDocument" in labels:
+                    nodes.append(
+                        GraphNode(
+                            id=node_id,
+                            label=node.get("filename", "Document"),
+                            type="document",
+                            size=2.0,
+                            color=ENTITY_COLORS[EntityType.DOCUMENT],
+                            metadata={
+                                "file_type": node.get("file_type"),
+                            },
+                        )
+                    )
+                elif "ContentChunk" in labels and include_chunks:
+                    nodes.append(
+                        GraphNode(
+                            id=node_id,
+                            label=f"Chunk {node.get('chunk_index', 0) + 1}",
+                            type="chunk",
+                            size=0.5,
+                            color=ENTITY_COLORS[EntityType.CHUNK],
+                            metadata={
+                                "page": node.get("page_number"),
+                            },
+                        )
+                    )
+
+                # Process connections
+                for conn in connections:
+                    rel_type = conn.get("rel")
+                    target = conn.get("target")
+
+                    if target and rel_type:
+                        target_id = target.get("id")
+                        if target_id:
+                            # Add link (will handle duplicates later)
+                            links.append(
+                                GraphLink(
+                                    source=node_id,
+                                    target=target_id,
+                                    label=rel_type,
+                                    weight=0.5,
+                                )
+                            )
+
+        # Deduplicate links and only keep links between existing nodes
+        unique_links = {}
+        for link in links:
+            if link.source in seen_nodes and link.target in seen_nodes:
+                key = f"{link.source}-{link.target}-{link.label}"
+                if key not in unique_links:
+                    unique_links[key] = link
+
+        return GraphData(
+            nodes=nodes,
+            links=list(unique_links.values()),
+            stats={
+                "node_count": len(nodes),
+                "link_count": len(unique_links),
+                "entity_count": sum(1 for n in nodes if n.type not in ["document", "chunk"]),
+                "document_count": sum(1 for n in nodes if n.type == "document"),
+            },
+        )
+
+    except Exception as e:
+        logger.exception(f"Full graph query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))

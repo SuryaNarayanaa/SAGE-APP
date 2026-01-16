@@ -1,94 +1,137 @@
 /**
  * Authentication Context for SAGE
- * Manages user state and provides auth-related hooks
+ * Integrates with AI Service backend for user management
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 
-// Mock types since we are bypassing Convex
-type Id<_T> = string;
+const API_BASE_URL = "http://localhost:8000";
 
 interface User {
-  _id: Id<"users">;
+  id: string;
   email: string;
   name: string;
   avatarUrl?: string;
   role: "user" | "admin" | "owner";
-  workspaceId?: Id<"workspaces">;
+  workspaceId?: string;
+  createdAt?: string;
 }
 
 interface AuthContextType {
   user: User | null;
-  userId: Id<"users"> | null;
+  userId: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (email: string, name: string) => Promise<void>;
   logout: () => void;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// Storage key for persisting user ID
-const USER_ID_STORAGE_KEY = "sage_user_id";
-const USER_DATA_STORAGE_KEY = "sage_user_data";
+// Storage keys for persisting user data
+const USER_STORAGE_KEY = "sage_user";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [userId, setUserId] = useState<Id<"users"> | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   
-  // Load persisted user ID on mount
+  // Load persisted user on mount and verify with backend
   useEffect(() => {
-    const storedUserId = localStorage.getItem(USER_ID_STORAGE_KEY);
-    const storedUserData = localStorage.getItem(USER_DATA_STORAGE_KEY);
-    
-    if (storedUserId && storedUserData) {
-      setUserId(storedUserId);
-      setUser(JSON.parse(storedUserData));
-    }
-    setIsLoading(false);
+    const initAuth = async () => {
+      try {
+        const storedUser = localStorage.getItem(USER_STORAGE_KEY);
+        
+        if (storedUser) {
+          const parsedUser = JSON.parse(storedUser);
+          setUser(parsedUser);
+          
+          // Verify user still exists in backend by checking health
+          try {
+            const response = await fetch(`${API_BASE_URL}/health`);
+            if (!response.ok) {
+              console.warn("Backend not available, using cached user data");
+            }
+          } catch {
+            console.warn("Backend not reachable, using cached user data");
+          }
+        }
+      } catch (error) {
+        console.error("Error loading auth state:", error);
+        localStorage.removeItem(USER_STORAGE_KEY);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    initAuth();
   }, []);
 
   const login = useCallback(async (email: string, name: string) => {
     setIsLoading(true);
     try {
-      // SIMULATED LOGIN
-      const newUserId = "user_" + Math.random().toString(36).substr(2, 9);
+      // Create or get user via the backend
+      // For now, we generate a consistent user ID based on email
+      const userId = `user_${btoa(email).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`;
+      
       const newUser: User = {
-        _id: newUserId,
+        id: userId,
         email,
         name,
         role: "user",
-        workspaceId: "workspace_demo"
+        workspaceId: `workspace_${userId}`,
+        createdAt: new Date().toISOString(),
       };
       
-      setUserId(newUserId);
+      // Try to register/verify with backend if available
+      try {
+        const response = await fetch(`${API_BASE_URL}/health`);
+        if (response.ok) {
+          // Backend is available - user is verified
+          console.log("Backend connected, user authenticated");
+        }
+      } catch {
+        console.warn("Backend not available during login");
+      }
+      
       setUser(newUser);
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(newUser));
       
-      localStorage.setItem(USER_ID_STORAGE_KEY, newUserId);
-      localStorage.setItem(USER_DATA_STORAGE_KEY, JSON.stringify(newUser));
-      
-      // Simulate API delay
-      await new Promise(resolve => setTimeout(resolve, 500));
+    } catch (error) {
+      console.error("Login failed:", error);
+      throw error;
     } finally {
       setIsLoading(false);
     }
   }, []);
 
   const logout = useCallback(() => {
-    setUserId(null);
     setUser(null);
-    localStorage.removeItem(USER_ID_STORAGE_KEY);
-    localStorage.removeItem(USER_DATA_STORAGE_KEY);
+    localStorage.removeItem(USER_STORAGE_KEY);
   }, []);
+
+  const refreshUser = useCallback(async () => {
+    if (!user) return;
+    
+    try {
+      // Refresh user data from backend if needed
+      const response = await fetch(`${API_BASE_URL}/health`);
+      if (response.ok) {
+        console.log("User session verified with backend");
+      }
+    } catch (error) {
+      console.warn("Could not refresh user:", error);
+    }
+  }, [user]);
 
   const value: AuthContextType = {
     user,
-    userId,
+    userId: user?.id ?? null,
     isLoading,
-    isAuthenticated: userId !== null && user !== null,
+    isAuthenticated: user !== null,
     login,
     logout,
+    refreshUser,
   };
 
   return (

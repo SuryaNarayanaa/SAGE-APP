@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useAuth } from "@/providers/AuthProvider"
 
 interface SidebarProps {
   className?: string
@@ -38,6 +39,8 @@ export function Sidebar({
   activeTab = "dashboard",
   onTabChange 
 }: SidebarProps) {
+  const { user } = useAuth();
+  
   const navItems = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "documents", label: "Knowledge Base", icon: Layers },
@@ -169,8 +172,8 @@ export function Sidebar({
                 "flex flex-col items-start text-left overflow-hidden transition-all duration-300",
                 collapsed ? "w-0 opacity-0" : "w-full opacity-100"
               )}>
-                <span className="text-xs font-bold truncate tracking-tight">John Doe</span>
-                <span className="text-[10px] text-muted-foreground truncate font-mono">ID: 8X-92</span>
+                <span className="text-xs font-bold truncate tracking-tight">{user?.name || "Guest"}</span>
+                <span className="text-[10px] text-muted-foreground truncate font-mono">ID: {user?.id?.slice(-6) || "------"}</span>
               </div>
             </button>
           </DropdownMenuTrigger>

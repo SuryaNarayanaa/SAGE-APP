@@ -353,6 +353,111 @@ async def get_stats():
     return {"jobs": job_stats, "cache": cache_stats}
 
 
+@app.get("/workspace/stats", tags=["system"])
+async def get_workspace_stats():
+    """
+    Get comprehensive workspace statistics.
+
+    Provides counts and metrics for documents, queries, entities,
+    and other workspace data for the dashboard.
+    """
+    try:
+        stats = {
+            "documents": {
+                "total": 0,
+                "by_status": {},
+                "by_type": {},
+            },
+            "entities": {
+                "total": 0,
+                "by_type": {},
+            },
+            "chunks": {
+                "total": 0,
+            },
+            "queries": {
+                "total": 0,
+            },
+            "relationships": {
+                "total": 0,
+            },
+        }
+
+        # Get document stats from Neo4j
+        try:
+            async with neo4j_client.session() as session:
+                # Document counts by status
+                doc_query = """
+                MATCH (d:SourceDocument)
+                RETURN d.status as status, d.file_type as file_type, count(d) as count
+                """
+                result = await session.run(doc_query)
+                total_docs = 0
+                by_status = {}
+                by_type = {}
+                async for record in result:
+                    count = record["count"]
+                    status = record["status"] or "unknown"
+                    file_type = record["file_type"] or "unknown"
+                    total_docs += count
+                    by_status[status] = by_status.get(status, 0) + count
+                    by_type[file_type] = by_type.get(file_type, 0) + count
+
+                stats["documents"]["total"] = total_docs
+                stats["documents"]["by_status"] = by_status
+                stats["documents"]["by_type"] = by_type
+
+                # Entity counts by type
+                entity_query = """
+                MATCH (e:Entity)
+                RETURN e.entity_type as type, count(e) as count
+                """
+                result = await session.run(entity_query)
+                total_entities = 0
+                by_type = {}
+                async for record in result:
+                    count = record["count"]
+                    entity_type = record["type"] or "OTHER"
+                    total_entities += count
+                    by_type[entity_type] = count
+
+                stats["entities"]["total"] = total_entities
+                stats["entities"]["by_type"] = by_type
+
+                # Chunk count
+                chunk_query = "MATCH (c:ContentChunk) RETURN count(c) as count"
+                result = await session.run(chunk_query)
+                record = await result.single()
+                stats["chunks"]["total"] = record["count"] if record else 0
+
+                # Relationship count
+                rel_query = "MATCH ()-[r]->() RETURN count(r) as count"
+                result = await session.run(rel_query)
+                record = await result.single()
+                stats["relationships"]["total"] = record["count"] if record else 0
+
+        except Exception as e:
+            logger.warning(f"Failed to get Neo4j stats: {e}")
+
+        # Get query count (from cache or job manager as proxy)
+        from ..services.job_manager import job_manager
+
+        query_jobs = [j for j in job_manager._jobs.values() if "query" in j.job_type.lower()]
+        stats["queries"]["total"] = len(query_jobs)
+
+        return stats
+
+    except Exception as e:
+        logger.exception(f"Failed to get workspace stats: {e}")
+        return {
+            "documents": {"total": 0, "by_status": {}, "by_type": {}},
+            "entities": {"total": 0, "by_type": {}},
+            "chunks": {"total": 0},
+            "queries": {"total": 0},
+            "relationships": {"total": 0},
+        }
+
+
 @app.post("/cache/clear", tags=["system"])
 async def clear_cache():
     """Clear all caches."""

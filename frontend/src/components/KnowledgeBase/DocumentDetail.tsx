@@ -228,7 +228,7 @@ export function DocumentDetail({ documentId, onBack }: DocumentDetailProps) {
               <Badge variant="outline" className="text-[10px] h-5 bg-background border-border/40 font-mono">{doc.entities.length}</Badge>
             </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
-              {doc.entities.map((ent, i) => (
+              {doc.entities.map((ent: { name: string; type: string; frequency?: number }, i: number) => (
                 <div key={i} className="flex items-center justify-between p-2.5 rounded-lg hover:bg-muted/40 transition-all cursor-pointer group border border-transparent hover:border-border/30">
                    <div className="flex items-center gap-3 overflow-hidden">
                       <div className={cn(

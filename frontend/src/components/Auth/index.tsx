@@ -38,7 +38,9 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
     setError(null)
     
     try {
-      await onSuccess("demo@sage.ai", "Demo User")
+      // Create a guest session with a unique identifier
+      const guestId = `guest_${Date.now()}`
+      await onSuccess(`${guestId}@sage.local`, "Guest User")
     } catch (err) {
       setError(err instanceof Error ? err.message : "Guest access failed")
     } finally {
@@ -163,7 +165,7 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
               disabled={isLoading}
             >
               <UserCircle className="w-4 h-4 mr-2" />
-              ACCESS_GUEST_MODE
+              CONTINUE_AS_GUEST
             </Button>
           </form>
         </CardContent>

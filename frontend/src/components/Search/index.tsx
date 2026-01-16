@@ -4,10 +4,7 @@ import {
   FileText, 
   MessageSquare, 
   Activity, 
-  ChevronRight,
   ExternalLink,
-  Calendar,
-  User,
   Hash,
   Database,
   Loader2

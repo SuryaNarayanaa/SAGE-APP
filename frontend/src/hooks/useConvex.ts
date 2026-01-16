@@ -1,6 +1,16 @@
 /**
  * Custom hooks for Convex data fetching and mutations
  * These hooks provide type-safe access to Convex backend
+ * 
+ * NOTE: These hooks are ONLY used when Convex is configured (VITE_CONVEX_URL is set).
+ * The AI Service (localhost:8000) is the primary backend for document processing,
+ * embeddings, and RAG queries. Convex is optional and used for:
+ * - Real-time document sync across clients
+ * - User preferences and session storage
+ * - File upload storage
+ * 
+ * If Convex is not configured, the app falls back to direct AI Service API calls
+ * via the useAPI.ts hooks.
  */
 
 import { useQuery, useMutation, useAction } from "convex/react";
@@ -12,20 +22,29 @@ import type { Id } from "../../../convex/_generated/dataModel";
 // ============================================================================
 
 /**
- * Hook to get or create a demo user for development
- * In production, this would integrate with Clerk or other auth
+ * Hook to get or create a user for Convex database sync.
+ * 
+ * IMPORTANT: This is for Convex database operations only.
+ * The AI Service backend does not require authentication - it accepts
+ * any user_id for document association.
+ * 
+ * The getOrCreateDemoUser helper is for development mode when you want
+ * to quickly test Convex features without setting up full auth.
+ * In production, integrate with Clerk or another auth provider.
  */
 export function useCurrentUser() {
-  // For development, we'll use a demo user approach
   const upsertUser = useMutation(api.users.upsertUser);
   
   return {
     upsertUser,
-    // Helper to create/get demo user
-    async getOrCreateDemoUser() {
+    /**
+     * Create/get a development user for testing Convex features.
+     * This creates a local session in Convex - not related to AI Service auth.
+     */
+    async getOrCreateDemoUser(email?: string, name?: string) {
       const userId = await upsertUser({
-        email: "demo@sage.ai",
-        name: "Demo User",
+        email: email ?? `dev_${Date.now()}@sage.local`,
+        name: name ?? "Development User",
       });
       return userId;
     }

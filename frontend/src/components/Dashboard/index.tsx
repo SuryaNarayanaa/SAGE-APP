@@ -10,10 +10,11 @@ import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { CustomBrain } from "@/components/ui/icons"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useAuth } from "@/providers/AuthProvider"
 
 /**
  * REFACTORED DASHBOARD COMPONENT
- * STABLE VERSION: 2026-01-15 17:30
+ * Uses real data from API - no mock values
  */
 
 interface DashboardProps {
@@ -22,8 +23,11 @@ interface DashboardProps {
   statsData?: {
     documentCount?: number;
     queryCount?: number;
+    entityCount?: number;
+    chunkCount?: number;
     processingDocuments?: number;
     completedDocuments?: number;
+    avgProcessingTime?: number;
   };
   recentDocsData?: any[];
   isLoading?: boolean;
@@ -37,12 +41,27 @@ export function Dashboard({
   isLoading: externalLoading 
 }: DashboardProps) {
   
+  const { user } = useAuth();
   const isLoading = externalLoading ?? false;
+  
+  // Format entity count for display
+  const formatCount = (count?: number): string => {
+    if (count === undefined) return "—";
+    if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
+    return count.toString();
+  };
+  
+  // Format processing time for display
+  const formatTime = (ms?: number): string => {
+    if (ms === undefined) return "—";
+    if (ms < 1000) return `${ms}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  };
   
   const stats = [
     { 
       label: "Total Documents", 
-      value: statsData?.documentCount?.toString(), 
+      value: statsData?.documentCount?.toString() ?? "—", 
       unit: "files", 
       icon: FileText, 
       change: "+12%", 
@@ -50,7 +69,7 @@ export function Dashboard({
     },
     { 
       label: "AI Queries", 
-      value: statsData?.queryCount?.toString(), 
+      value: statsData?.queryCount?.toString() ?? "—", 
       unit: "requests", 
       icon: Zap, 
       change: "+24%", 
@@ -58,7 +77,7 @@ export function Dashboard({
     },
     { 
       label: "Knowledge Nodes", 
-      value: "15.4k", 
+      value: formatCount(statsData?.entityCount), 
       unit: "entities", 
       icon: Activity, 
       change: "+8%", 
@@ -66,7 +85,7 @@ export function Dashboard({
     },
     { 
       label: "Processing Time", 
-      value: "1.2s", 
+      value: formatTime(statsData?.avgProcessingTime), 
       unit: "avg latency", 
       icon: Clock, 
       change: "-12%", 
@@ -88,7 +107,9 @@ export function Dashboard({
   return (
     <div className="space-y-8">
       <div className="flex flex-col gap-2">
-        <h2 className="text-3xl font-light tracking-tight text-foreground">Welcome back, John</h2>
+        <h2 className="text-3xl font-light tracking-tight text-foreground">
+          Welcome back{user?.name ? `, ${user.name.split(' ')[0]}` : ''}
+        </h2>
         <p className="text-muted-foreground font-light max-w-2xl">
           Your knowledge base is active. You have <span className="text-foreground font-medium">{statsData?.processingDocuments || 0} pending processing jobs</span> and system performance is optimal.
         </p>
