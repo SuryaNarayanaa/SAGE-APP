@@ -1,102 +1,84 @@
 /**
  * SAGE AI Agent - Intelligent Knowledge Graph Assistant
- * Uses Convex Agent component for persistent chat with tool calling
+ * 
+ * NOTE: This file is a placeholder for Convex Agent integration.
+ * The full agent functionality requires:
+ * 1. Running `npx convex dev` to generate types
+ * 2. Setting OPENAI_API_KEY in Convex environment
+ * 3. Proper component registration in convex.config.ts
+ * 
+ * Currently, the frontend falls back to direct API calls.
  */
 
-import { Agent, createTool } from "@convex-dev/agent";
-import { openai } from "@ai-sdk/openai";
-import { components, internal, api } from "./_generated/api";
-import { action, internalAction } from "./_generated/server";
+import { action } from "./_generated/server";
 import { v } from "convex/values";
 
 // ============================================================================
-// SAGE AGENT DEFINITION
+// AGENT ACTIONS - Direct API Fallback
 // ============================================================================
 
 /**
- * The primary SAGE agent for knowledge graph queries
- * Supports multi-turn conversations with document context
+ * Query the AI service directly
+ * This is a fallback until full agent integration is complete
  */
-export const sageAgent = new Agent(components.agent, {
-  name: "SAGE Assistant",
-  languageModel: openai.chat("gpt-4o-mini"),
-  textEmbeddingModel: openai.embedding("text-embedding-3-small"),
-  instructions: `You are SAGE (Strategic AI for Goal-Driven Enterprises), an intelligent knowledge graph assistant.
-
-Your capabilities:
-1. Answer questions based on uploaded documents and the knowledge graph
-2. Search through document chunks using semantic search
-3. Find entities and relationships in the knowledge base
-4. Provide citations for all factual claims
-5. Perform web searches when needed for current information
-
-Guidelines:
-- Always cite your sources when referencing document content
-- Be concise but thorough in your responses
-- If you don't have enough information, say so clearly
-- Use the available tools to search the knowledge base before answering
-- Format responses with clear structure when appropriate
-
-You have access to the user's uploaded documents and can search through them to find relevant information.`,
-  tools: {
-    searchDocuments,
-    searchEntities,
-    getDocumentInfo,
-    webSearch,
+export const query = action({
+  args: {
+    question: v.string(),
+    documentIds: v.optional(v.array(v.string())),
+    useWebSearch: v.optional(v.boolean()),
+    maxContexts: v.optional(v.number()),
   },
-  // Enable context window management for long conversations
-  contextOptions: {
-    // Include recent messages in context
-    recentMessages: 20,
-    // Use vector search for older relevant messages
-    searchOptions: {
-      maxResults: 5,
-      textSearch: true,
-    },
-  },
-});
+  handler: async (_ctx, args) => {
+    try {
+      const response = await fetch("http://localhost:8000/query/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: args.question,
+          document_ids: args.documentIds,
+          use_web_search: args.useWebSearch ?? true,
+          max_contexts: args.maxContexts ?? 10,
+        }),
+      });
 
-/**
- * Research agent for deep document analysis
- */
-export const researchAgent = new Agent(components.agent, {
-  name: "Research Analyst",
-  languageModel: openai.chat("gpt-4o"),
-  textEmbeddingModel: openai.embedding("text-embedding-3-small"),
-  instructions: `You are a research analyst specializing in deep document analysis.
+      if (!response.ok) {
+        const errorText = await response.text();
+        return { 
+          success: false, 
+          error: errorText,
+          answer: null,
+          citations: [],
+        };
+      }
 
-Your role:
-1. Perform thorough analysis of documents
-2. Identify key themes, entities, and relationships
-3. Generate comprehensive summaries
-4. Find connections between different documents
-5. Provide detailed citations and evidence
-
-Be thorough, analytical, and precise in your responses.`,
-  tools: {
-    searchDocuments,
-    searchEntities,
-    getDocumentInfo,
-    analyzeDocument,
+      const result = await response.json();
+      return {
+        success: true,
+        answer: result.answer,
+        citations: result.citations ?? [],
+        metadata: result.metadata ?? {},
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : "Query failed",
+        answer: null,
+        citations: [],
+      };
+    }
   },
 });
 
-// ============================================================================
-// AGENT TOOLS
-// ============================================================================
-
 /**
- * Tool: Search documents using semantic search
+ * Search documents using semantic search
  */
-const searchDocuments = createTool({
-  name: "searchDocuments",
-  description: "Search through document chunks using semantic similarity. Use this to find relevant content from uploaded documents.",
+export const searchDocuments = action({
   args: {
     query: v.string(),
     topK: v.optional(v.number()),
     documentIds: v.optional(v.array(v.string())),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     try {
       const response = await fetch("http://localhost:8000/query/search", {
         method: "POST",
@@ -110,12 +92,13 @@ const searchDocuments = createTool({
       });
 
       if (!response.ok) {
-        return { error: "Search failed", results: [] };
+        return { success: false, error: "Search failed", results: [] };
       }
 
       const data = await response.json();
       return {
-        results: data.results?.map((r: any) => ({
+        success: true,
+        results: data.results?.map((r: Record<string, unknown>) => ({
           content: r.content,
           documentId: r.document_id,
           score: r.score,
@@ -124,23 +107,25 @@ const searchDocuments = createTool({
         totalResults: data.results?.length ?? 0,
       };
     } catch (error) {
-      return { error: "Search service unavailable", results: [] };
+      return { 
+        success: false, 
+        error: "Search service unavailable", 
+        results: [] 
+      };
     }
   },
 });
 
 /**
- * Tool: Search entities in the knowledge graph
+ * Search entities in the knowledge graph
  */
-const searchEntities = createTool({
-  name: "searchEntities",
-  description: "Search for entities (people, organizations, concepts) in the knowledge graph.",
+export const searchEntities = action({
   args: {
     query: v.string(),
     entityTypes: v.optional(v.array(v.string())),
     maxResults: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     try {
       const params = new URLSearchParams({ 
         query: args.query, 
@@ -148,18 +133,19 @@ const searchEntities = createTool({
       });
       
       if (args.entityTypes) {
-        args.entityTypes.forEach(t => params.append('entity_types', t));
+        args.entityTypes.forEach(t => params.append("entity_types", t));
       }
 
       const response = await fetch(`http://localhost:8000/graph/search?${params}`);
 
       if (!response.ok) {
-        return { error: "Entity search failed", entities: [] };
+        return { success: false, error: "Entity search failed", entities: [] };
       }
 
       const data = await response.json();
       return {
-        entities: data.nodes?.map((n: any) => ({
+        success: true,
+        entities: data.nodes?.map((n: Record<string, unknown>) => ({
           name: n.label,
           type: n.type,
           metadata: n.metadata,
@@ -167,30 +153,35 @@ const searchEntities = createTool({
         relationships: data.links?.length ?? 0,
       };
     } catch (error) {
-      return { error: "Graph service unavailable", entities: [] };
+      return { 
+        success: false, 
+        error: "Graph service unavailable", 
+        entities: [] 
+      };
     }
   },
 });
 
 /**
- * Tool: Get document information
+ * Get document information
  */
-const getDocumentInfo = createTool({
-  name: "getDocumentInfo",
-  description: "Get detailed information about a specific document including metadata and statistics.",
+export const getDocumentInfo = action({
   args: {
     documentId: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     try {
-      const response = await fetch(`http://localhost:8000/ingest/status/${args.documentId}`);
+      const response = await fetch(
+        `http://localhost:8000/ingest/status/${args.documentId}`
+      );
 
       if (!response.ok) {
-        return { error: "Document not found" };
+        return { success: false, error: "Document not found" };
       }
 
       const data = await response.json();
       return {
+        success: true,
         filename: data.filename,
         fileType: data.file_type,
         status: data.status,
@@ -199,22 +190,20 @@ const getDocumentInfo = createTool({
         uploadedAt: data.uploaded_at,
       };
     } catch (error) {
-      return { error: "Could not fetch document info" };
+      return { success: false, error: "Could not fetch document info" };
     }
   },
 });
 
 /**
- * Tool: Perform web search for current information
+ * Perform web search for current information
  */
-const webSearch = createTool({
-  name: "webSearch",
-  description: "Search the web for current information. Use this when the knowledge base doesn't have the answer or for recent events.",
+export const webSearch = action({
   args: {
     query: v.string(),
     maxResults: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     try {
       const response = await fetch("http://localhost:8000/query/web-search", {
         method: "POST",
@@ -226,31 +215,30 @@ const webSearch = createTool({
       });
 
       if (!response.ok) {
-        return { error: "Web search unavailable", results: [] };
+        return { success: false, error: "Web search unavailable", results: [] };
       }
 
       const data = await response.json();
       return {
+        success: true,
         results: data.results ?? [],
         source: "web",
       };
     } catch (error) {
-      return { error: "Web search failed", results: [] };
+      return { success: false, error: "Web search failed", results: [] };
     }
   },
 });
 
 /**
- * Tool: Analyze document in depth
+ * Analyze a document in depth
  */
-const analyzeDocument = createTool({
-  name: "analyzeDocument",
-  description: "Perform deep analysis on a document including entity extraction and theme identification.",
+export const analyzeDocument = action({
   args: {
     documentId: v.string(),
-    analysisType: v.optional(v.string()), // "summary", "entities", "themes", "full"
+    analysisType: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     try {
       // Get document chunks
       const chunksResponse = await fetch(
@@ -258,7 +246,7 @@ const analyzeDocument = createTool({
       );
 
       if (!chunksResponse.ok) {
-        return { error: "Could not fetch document content" };
+        return { success: false, error: "Could not fetch document content" };
       }
 
       const chunks = await chunksResponse.json();
@@ -268,193 +256,48 @@ const analyzeDocument = createTool({
         `http://localhost:8000/graph/document/${args.documentId}?include_entities=true`
       );
 
-      const graphData = entitiesResponse.ok ? await entitiesResponse.json() : { nodes: [] };
+      const graphData = entitiesResponse.ok 
+        ? await entitiesResponse.json() 
+        : { nodes: [] };
 
       return {
+        success: true,
         chunkCount: chunks.length,
-        totalCharacters: chunks.reduce((sum: number, c: any) => sum + (c.content?.length ?? 0), 0),
-        entities: graphData.nodes?.filter((n: any) => n.type !== 'Chunk') ?? [],
-        sampleContent: chunks.slice(0, 3).map((c: any) => c.content?.substring(0, 200)),
+        totalCharacters: chunks.reduce(
+          (sum: number, c: Record<string, unknown>) => 
+            sum + ((c.content as string)?.length ?? 0), 
+          0
+        ),
+        entities: graphData.nodes?.filter(
+          (n: Record<string, unknown>) => n.type !== "Chunk"
+        ) ?? [],
+        sampleContent: chunks.slice(0, 3).map(
+          (c: Record<string, unknown>) => 
+            (c.content as string)?.substring(0, 200)
+        ),
       };
     } catch (error) {
-      return { error: "Analysis failed" };
+      return { success: false, error: "Analysis failed" };
     }
   },
 });
 
 // ============================================================================
-// AGENT ACTIONS
+// FUTURE: Full Agent Integration
 // ============================================================================
-
-/**
- * Start a new conversation thread with SAGE
- */
-export const startThread = action({
-  args: {
-    userId: v.string(),
-    initialMessage: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const { threadId, thread } = await sageAgent.createThread(ctx, {
-      userId: args.userId,
-    });
-
-    let response = null;
-    if (args.initialMessage) {
-      const result = await thread.generateText({
-        prompt: args.initialMessage,
-      });
-      response = result.text;
-    }
-
-    return {
-      threadId,
-      response,
-    };
-  },
-});
-
-/**
- * Continue an existing conversation
- */
-export const chat = action({
-  args: {
-    threadId: v.string(),
-    message: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const { thread } = await sageAgent.continueThread(ctx, {
-      threadId: args.threadId,
-    });
-
-    const result = await thread.generateText({
-      prompt: args.message,
-    });
-
-    return {
-      response: result.text,
-      toolCalls: result.toolCalls?.map((tc: any) => ({
-        name: tc.toolName,
-        args: tc.args,
-      })),
-    };
-  },
-});
-
-/**
- * Stream a chat response
- */
-export const chatStream = action({
-  args: {
-    threadId: v.string(),
-    message: v.string(),
-  },
-  handler: async (ctx, args) => {
-    const { thread } = await sageAgent.continueThread(ctx, {
-      threadId: args.threadId,
-    });
-
-    // Start streaming - the client will read from the thread messages
-    const result = await thread.generateText({
-      prompt: args.message,
-    });
-
-    return {
-      messageId: result.messageId,
-      text: result.text,
-    };
-  },
-});
-
-/**
- * Get thread messages with pagination
- */
-export const getThreadMessages = action({
-  args: {
-    threadId: v.string(),
-    limit: v.optional(v.number()),
-    cursor: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const messages = await sageAgent.listMessages(ctx, {
-      threadId: args.threadId,
-      limit: args.limit ?? 50,
-      order: "desc",
-    });
-
-    return {
-      messages: messages.map((m: any) => ({
-        id: m._id,
-        role: m.role,
-        content: m.content,
-        createdAt: m._creationTime,
-        toolCalls: m.toolCalls,
-      })),
-    };
-  },
-});
-
-/**
- * Research query with deep analysis
- */
-export const researchQuery = action({
-  args: {
-    userId: v.string(),
-    question: v.string(),
-    documentIds: v.optional(v.array(v.string())),
-  },
-  handler: async (ctx, args) => {
-    const { thread } = await researchAgent.createThread(ctx, {
-      userId: args.userId,
-    });
-
-    const prompt = args.documentIds?.length
-      ? `Analyze the following documents (IDs: ${args.documentIds.join(", ")}) and answer: ${args.question}`
-      : args.question;
-
-    const result = await thread.generateText({
-      prompt,
-    });
-
-    return {
-      analysis: result.text,
-      toolsUsed: result.toolCalls?.map((tc: any) => tc.toolName) ?? [],
-    };
-  },
-});
-
-/**
- * Generate structured output (e.g., summaries, reports)
- */
-export const generateStructuredOutput = action({
-  args: {
-    threadId: v.optional(v.string()),
-    prompt: v.string(),
-    outputType: v.string(), // "summary", "report", "analysis", "comparison"
-  },
-  handler: async (ctx, args) => {
-    const agent = args.outputType === "analysis" ? researchAgent : sageAgent;
-
-    let thread;
-    if (args.threadId) {
-      const result = await agent.continueThread(ctx, { threadId: args.threadId });
-      thread = result.thread;
-    } else {
-      const result = await agent.createThread(ctx, {});
-      thread = result.thread;
-    }
-
-    const structuredPrompt = `Generate a ${args.outputType} for: ${args.prompt}
-    
-Format your response with clear sections and bullet points where appropriate.`;
-
-    const result = await thread.generateText({
-      prompt: structuredPrompt,
-    });
-
-    return {
-      output: result.text,
-      outputType: args.outputType,
-    };
-  },
-});
+// 
+// When @convex-dev/agent is properly configured, the following would be used:
+//
+// import { Agent, createTool } from "@convex-dev/agent";
+// import { openai } from "@ai-sdk/openai";
+// import { components } from "./_generated/api";
+//
+// const searchDocumentsTool = createTool({ ... });
+// 
+// export const sageAgent = new Agent(components.agent, {
+//   name: "SAGE Assistant",
+//   languageModel: openai.chat("gpt-4o-mini"),
+//   textEmbeddingModel: openai.embedding("text-embedding-3-small"),
+//   instructions: "...",
+//   tools: { searchDocuments: searchDocumentsTool },
+// });

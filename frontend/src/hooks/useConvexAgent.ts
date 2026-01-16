@@ -230,7 +230,7 @@ export function useSageAgent(options: UseSageAgentOptions) {
  * Hook to check rate limits
  * Falls back to allowing all requests if Convex is not configured
  */
-export function useRateLimits(userId: string | undefined) {
+export function useRateLimits(_userId?: string | null) {
   const [rateLimitStatus, setRateLimitStatus] = useState<RateLimitStatus>({
     aiQueries: { allowed: true },
     uploads: { allowed: true },

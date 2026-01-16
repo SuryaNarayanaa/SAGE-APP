@@ -63,7 +63,7 @@ const SUGGESTED_QUERIES = [
   "What are the most frequently mentioned concepts?"
 ]
 
-export function AskSage({ documentIds }: AskSageProps) {
+export function AskSage({ documentIds: _documentIds }: AskSageProps) {
   const [input, setInput] = React.useState("")
   const [useWebSearch, setUseWebSearch] = React.useState(true)
   const messagesEndRef = React.useRef<HTMLDivElement>(null)

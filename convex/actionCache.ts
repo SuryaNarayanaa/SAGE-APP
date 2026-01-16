@@ -1,66 +1,54 @@
 /**
  * Action Cache Configuration for SAGE
- * Caches expensive AI responses for faster repeated queries
+ * 
+ * NOTE: This file is a placeholder for action cache integration.
+ * The full caching functionality requires:
+ * 1. Running `npx convex dev` to generate types
+ * 2. Proper component registration in convex.config.ts
+ * 
+ * Currently uses a simple in-memory approach for illustration.
  */
 
-import { components } from "./_generated/api";
 import { action } from "./_generated/server";
 import { v } from "convex/values";
 
 // ============================================================================
-// ACTION CACHE INITIALIZATION
+// SIMPLE CACHE (In-memory for now - production would use component)
 // ============================================================================
 
+// In-memory cache for demonstration (will be replaced by component)
+const memoryCache = new Map<string, { value: unknown; expiresAt: number }>();
+
 /**
- * Custom cache wrapper for the action-cache component
- * Provides a simple get/set/delete interface for generic data caching
+ * Simple cache implementation
+ * In production, this would use the action-cache component
  */
-export const cache = {
-  /**
-   * Get a value from the cache
-   */
-  get: async (ctx: any, key: string) => {
-    try {
-      const result = await ctx.runQuery(components.actionCache.lib.get, {
-        name: "default",
-        args: { key },
-        ttl: null,
-      });
-      return result.kind === "hit" ? result.value : null;
-    } catch (error) {
-      console.error("Cache get error:", error);
+const cache = {
+  get: async (_ctx: unknown, key: string): Promise<unknown> => {
+    const entry = memoryCache.get(key);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      memoryCache.delete(key);
       return null;
     }
+    return entry.value;
   },
 
-  /**
-   * Set a value in the cache
-   */
-  set: async (ctx: any, key: string, value: any, options?: { ttl?: number }) => {
-    try {
-      await ctx.runMutation(components.actionCache.lib.put, {
-        name: "default",
-        args: { key },
-        value,
-        ttl: options?.ttl ?? 60 * 60 * 1000, // Default 1 hour
-      });
-    } catch (error) {
-      console.error("Cache set error:", error);
-    }
+  set: async (
+    _ctx: unknown, 
+    key: string, 
+    value: unknown, 
+    options?: { ttl?: number }
+  ): Promise<void> => {
+    const ttl = options?.ttl ?? 60 * 60 * 1000; // Default 1 hour
+    memoryCache.set(key, {
+      value,
+      expiresAt: Date.now() + ttl,
+    });
   },
 
-  /**
-   * Delete a value from the cache
-   */
-  delete: async (ctx: any, key: string) => {
-    try {
-      await ctx.runMutation(components.actionCache.lib.remove, {
-        name: "default",
-        args: { key },
-      });
-    } catch (error) {
-      console.error("Cache delete error:", error);
-    }
+  delete: async (_ctx: unknown, key: string): Promise<void> => {
+    memoryCache.delete(key);
   },
 };
 
@@ -87,7 +75,7 @@ export const cachedDocumentSearch = action({
     const cached = await cache.get(ctx, cacheKey);
     if (cached) {
       return {
-        ...cached,
+        ...(cached as Record<string, unknown>),
         fromCache: true,
       };
     }
@@ -137,7 +125,7 @@ export const cachedGraphStats = action({
     const cached = await cache.get(ctx, cacheKey);
     if (cached) {
       return {
-        ...cached,
+        ...(cached as Record<string, unknown>),
         fromCache: true,
       };
     }
@@ -180,7 +168,7 @@ export const cachedDocumentSummary = action({
     const cached = await cache.get(ctx, cacheKey);
     if (cached) {
       return {
-        ...cached,
+        ...(cached as Record<string, unknown>),
         fromCache: true,
       };
     }
@@ -204,19 +192,19 @@ export const cachedDocumentSummary = action({
 
       const result = await response.json();
 
-      // Cache for 1 hour (summaries don't change often)
-      await cache.set(ctx, cacheKey, {
+      const cacheValue = {
         summary: result.answer,
         documentId: args.documentId,
         generatedAt: Date.now(),
-      }, {
+      };
+
+      // Cache for 1 hour (summaries don't change often)
+      await cache.set(ctx, cacheKey, cacheValue, {
         ttl: 60 * 60 * 1000,
       });
 
       return {
-        summary: result.answer,
-        documentId: args.documentId,
-        generatedAt: Date.now(),
+        ...cacheValue,
         fromCache: false,
       };
     } catch (error) {
@@ -239,7 +227,7 @@ export const cachedEntityExtraction = action({
     const cached = await cache.get(ctx, cacheKey);
     if (cached) {
       return {
-        ...cached,
+        ...(cached as Record<string, unknown>),
         fromCache: true,
       };
     }
@@ -255,21 +243,23 @@ export const cachedEntityExtraction = action({
 
       const result = await response.json();
 
-      const entities = result.nodes?.filter((n: any) => n.type !== "Document" && n.type !== "Chunk") ?? [];
+      const entities = result.nodes?.filter(
+        (n: Record<string, unknown>) => n.type !== "Document" && n.type !== "Chunk"
+      ) ?? [];
 
-      // Cache for 2 hours
-      await cache.set(ctx, cacheKey, {
+      const cacheValue = {
         entities,
         documentId: args.documentId,
         extractedAt: Date.now(),
-      }, {
+      };
+
+      // Cache for 2 hours
+      await cache.set(ctx, cacheKey, cacheValue, {
         ttl: 2 * 60 * 60 * 1000,
       });
 
       return {
-        entities,
-        documentId: args.documentId,
-        extractedAt: Date.now(),
+        ...cacheValue,
         fromCache: false,
       };
     } catch (error) {
@@ -290,7 +280,7 @@ export const cachedWorkspaceStats = action({
     const cached = await cache.get(ctx, cacheKey);
     if (cached) {
       return {
-        ...cached,
+        ...(cached as Record<string, unknown>),
         fromCache: true,
       };
     }
@@ -335,9 +325,6 @@ export const invalidateDocumentCache = action({
     await cache.delete(ctx, `summary:${args.documentId}`);
     await cache.delete(ctx, `entities:${args.documentId}`);
 
-    // Note: Search caches would need to be invalidated based on content
-    // For now, they'll expire naturally
-
     return { success: true };
   },
 });
@@ -354,3 +341,20 @@ export const invalidateWorkspaceCaches = action({
     return { success: true };
   },
 });
+
+// ============================================================================
+// FUTURE: Full Action Cache Integration
+// ============================================================================
+// 
+// When @convex-dev/action-cache is properly configured:
+//
+// import { ActionCache } from "@convex-dev/action-cache";
+// import { components } from "./_generated/api";
+//
+// export const actionCache = new ActionCache(components.actionCache);
+//
+// export const cachedSearch = actionCache.create({
+//   name: "documentSearch",
+//   ttl: 30 * 60 * 1000, // 30 minutes
+//   action: async (ctx, args) => { ... },
+// });
