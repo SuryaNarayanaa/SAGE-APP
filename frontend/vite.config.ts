@@ -11,7 +11,13 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
       "@convex": path.resolve(__dirname, "../convex"),
       "convex": path.resolve(__dirname, "./node_modules/convex"),
+      // Force single React instance for react-force-graph-2d
+      "react": path.resolve(__dirname, "./node_modules/react"),
+      "react-dom": path.resolve(__dirname, "./node_modules/react-dom"),
     },
+  },
+  optimizeDeps: {
+    include: ["react", "react-dom", "react-force-graph-2d"],
   },
   server: {
     fs: {
