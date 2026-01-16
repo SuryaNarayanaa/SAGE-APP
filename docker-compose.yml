@@ -1,8 +1,6 @@
 # SAGE Development Environment
 # Docker Compose configuration for local development
 
-version: '3.8'
-
 services:
   # Neo4j Graph Database
   neo4j:
@@ -46,15 +44,7 @@ services:
               capabilities: [gpu]
     networks:
       - sage-network
-    # Pull models on startup
-    entrypoint: ["/bin/bash", "-c"]
-    command:
-      - |
-        /bin/ollama serve &
-        sleep 5
-        ollama pull llama3
-        ollama pull nomic-embed-text
-        wait
+    command: serve
 
   # SAGE AI Service
   ai-service:
@@ -74,10 +64,11 @@ services:
       - sage_data:/app/data
     depends_on:
       neo4j:
-        condition: service_healthy
+        condition: service_healthy                                                                           
+                                                           
     networks:
       - sage-network
-    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 
 networks:
   sage-network:

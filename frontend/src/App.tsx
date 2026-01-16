@@ -8,21 +8,36 @@ import { DocumentDetail } from "@/components/KnowledgeBase/DocumentDetail"
 import { GlobalSearch } from "@/components/Search"
 import { Settings } from "@/components/Settings"
 import { AuthPage } from "@/components/Auth"
+import { useAuth } from "@/providers/AuthProvider"
+import { useUserDocuments } from "@/hooks/useConvex"
+import { useQuery } from "convex/react"
+import { api } from "../../convex/_generated/api"
+import type { Doc } from "../../convex/_generated/dataModel"
 
 /**
- * ROOT APP COMPONENT - frontend-only stable version
+ * ROOT APP COMPONENT - Integrated with Convex backend
  */
 export function App() {
   const [activeTab, setActiveTab] = React.useState("dashboard")
-  const [isAuthenticated, setIsAuthenticated] = React.useState(false)
-  const [authMode, setAuthMode] = React.useState<"login" | "register">("login")
   const [selectedDocId, setSelectedDocId] = React.useState<string | null>(null)
-  const [isLoading, setIsLoading] = React.useState(true)
+  const [isInitializing, setIsInitializing] = React.useState(true)
 
-  // Simulate Cortex initialization
+  const { user, userId, isAuthenticated, isLoading: authLoading, login, logout } = useAuth()
+  
+  // Fetch user documents if authenticated
+  const documents = useUserDocuments(userId ?? undefined)
+  
+  // Get workspace stats if user has a workspace
+  const workspaceId = user?.workspaceId
+  const workspaceStats = useQuery(
+    api.users.getWorkspaceStats,
+    workspaceId ? { workspaceId } : "skip"
+  )
+
+  // Simulate initialization delay
   React.useEffect(() => {
     const timer = setTimeout(() => {
-      setIsLoading(false)
+      setIsInitializing(false)
     }, 1200)
     return () => clearTimeout(timer)
   }, [])
@@ -37,6 +52,28 @@ export function App() {
     setActiveTab("documents")
   }
 
+  const handleLogin = async (email: string, name: string) => {
+    await login(email, name)
+  }
+
+  const handleLogout = () => {
+    logout()
+    setActiveTab("dashboard")
+    setSelectedDocId(null)
+  }
+
+  // Compute stats data for dashboard
+  const statsData = React.useMemo(() => {
+    if (!documents) return undefined
+    
+    return {
+      documentCount: documents.length,
+      queryCount: workspaceStats?.queryCount ?? 0,
+      processingDocuments: documents.filter((d: Doc<"documents">) => d.status === "processing").length,
+      completedDocuments: documents.filter((d: Doc<"documents">) => d.status === "completed").length,
+    }
+  }, [documents, workspaceStats])
+
   const renderContent = () => {
     if (activeTab === "documents" && selectedDocId) {
       return <DocumentDetail documentId={selectedDocId} onBack={() => setSelectedDocId(null)} />
@@ -48,25 +85,28 @@ export function App() {
           <Dashboard 
             onNavigate={handleNavigate} 
             onSelectDoc={handleSelectDoc}
-            isLoading={false}
+            statsData={statsData}
+            recentDocsData={documents?.slice(0, 5)}
+            isLoading={documents === undefined}
           />
         )
       case "documents": 
         return (
           <KnowledgeBase 
-            onSelectDoc={handleSelectDoc} 
-            isLoading={false}
+            onSelectDoc={handleSelectDoc}
+            documentsData={documents}
+            isLoading={documents === undefined}
           />
         )
       case "query": return <AskSage />
       case "graph": return <Insights />
       case "search": return <GlobalSearch />
-      case "settings": return <Settings />
+      case "settings": return <Settings onLogout={handleLogout} />
       default: return <Dashboard onNavigate={handleNavigate} onSelectDoc={handleSelectDoc} />
     }
   }
 
-  if (isLoading) {
+  if (isInitializing || authLoading) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-background">
         <div className="flex flex-col items-center gap-4">
@@ -82,15 +122,18 @@ export function App() {
   if (!isAuthenticated) {
     return (
       <AuthPage 
-        mode={authMode} 
-        onSwitch={() => setAuthMode(authMode === "login" ? "register" : "login")}
-        onSuccess={() => setIsAuthenticated(true)}
+        mode="login"
+        onSwitch={() => {}} 
+        onSuccess={handleLogin}
       />
     )
   }
 
   return (
-    <MainLayout activeTab={activeTab} onTabChange={handleNavigate}>
+    <MainLayout 
+      activeTab={activeTab} 
+      onTabChange={handleNavigate}
+    >
       {renderContent()}
     </MainLayout>
   )

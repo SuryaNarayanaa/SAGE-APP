@@ -230,7 +230,7 @@ export const cleanupOrphanedFiles = mutation({
   args: {
     olderThanDays: v.optional(v.number()),
   },
-  handler: async (ctx: any, args: any) => {
+  handler: async (_ctx: any, args: any) => {
     const days = args.olderThanDays ?? 7;
     const cutoffTime = Date.now() - days * 24 * 60 * 60 * 1000;
 

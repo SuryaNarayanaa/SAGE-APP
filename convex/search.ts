@@ -1,7 +1,5 @@
 import { v } from "convex/values";
 import { query, mutation, internalMutation } from "./_generated/server";
-import type { Doc, Id } from "./_generated/dataModel";
-import type { PaginationOptions } from "convex/server";
 import { paginationOptsValidator } from "convex/server";
 
 // ============================================================================

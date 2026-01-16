@@ -1,4 +1,5 @@
-import { ArrowRight, Github, Mail, Lock, User, UserCircle } from "lucide-react"
+import * as React from "react"
+import { ArrowRight, Github, Mail, Lock, User, UserCircle, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -8,10 +9,43 @@ import { SageLogo } from "@/components/ui/icons"
 interface AuthPageProps {
   mode: "login" | "register"
   onSwitch: () => void
-  onSuccess: () => void
+  onSuccess: (email: string, name: string) => Promise<void>
 }
 
 export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
+  const [email, setEmail] = React.useState("")
+  const [name, setName] = React.useState("")
+  const [isLoading, setIsLoading] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setIsLoading(true)
+    setError(null)
+    
+    try {
+      const displayName = mode === "register" ? name : email.split("@")[0]
+      await onSuccess(email, displayName)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Authentication failed")
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const handleGuestAccess = async () => {
+    setIsLoading(true)
+    setError(null)
+    
+    try {
+      await onSuccess("demo@sage.ai", "Demo User")
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Guest access failed")
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4 relative overflow-hidden">
       {/* Cinematic Background */}
@@ -42,11 +76,11 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
         </CardHeader>
         <CardContent className="space-y-6">
           <div className="grid grid-cols-2 gap-4">
-            <Button variant="outline" className="bg-background/20 border-border/40 hover:bg-background/40 h-10">
+            <Button variant="outline" className="bg-background/20 border-border/40 hover:bg-background/40 h-10" disabled={isLoading}>
               <Github className="w-4 h-4 mr-2" />
               Github
             </Button>
-            <Button variant="outline" className="bg-background/20 border-border/40 hover:bg-background/40 h-10">
+            <Button variant="outline" className="bg-background/20 border-border/40 hover:bg-background/40 h-10" disabled={isLoading}>
               <Mail className="w-4 h-4 mr-2" />
               Google
             </Button>
@@ -61,37 +95,72 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
             </div>
           </div>
 
-          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); onSuccess(); }}>
+          {error && (
+            <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-3 text-sm text-destructive">
+              {error}
+            </div>
+          )}
+
+          <form className="space-y-4" onSubmit={handleSubmit}>
             {mode === "register" && (
               <div className="space-y-2">
                 <div className="relative group">
                   <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground group-focus-within:text-primary transition-colors" />
-                  <Input placeholder="Full Name" className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" required />
+                  <Input 
+                    placeholder="Full Name" 
+                    className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" 
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    disabled={isLoading}
+                    required 
+                  />
                 </div>
               </div>
             )}
             <div className="space-y-2">
               <div className="relative group">
                 <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground group-focus-within:text-primary transition-colors" />
-                <Input type="email" placeholder="name@enterprise.com" className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" required />
+                <Input 
+                  type="email" 
+                  placeholder="name@enterprise.com" 
+                  className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" 
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={isLoading}
+                  required 
+                />
               </div>
             </div>
             <div className="space-y-2">
               <div className="relative group">
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground group-focus-within:text-primary transition-colors" />
-                <Input type="password" placeholder="••••••••" className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" required />
+                <Input 
+                  type="password" 
+                  placeholder="••••••••" 
+                  className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" 
+                  disabled={isLoading}
+                  required 
+                />
               </div>
             </div>
-            <Button type="submit" className="w-full h-10 shadow-[0_0_20px_rgba(var(--primary),0.3)] bg-primary hover:bg-primary/90 text-primary-foreground font-semibold tracking-wide transition-all hover:scale-[1.02]">
-              {mode === "login" ? "AUTHENTICATE" : "REGISTER"}
-              <ArrowRight className="w-4 h-4 ml-2" />
+            <Button 
+              type="submit" 
+              className="w-full h-10 shadow-[0_0_20px_rgba(var(--primary),0.3)] bg-primary hover:bg-primary/90 text-primary-foreground font-semibold tracking-wide transition-all hover:scale-[1.02]"
+              disabled={isLoading}
+            >
+              {isLoading ? (
+                <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Authenticating...</>
+              ) : (
+                <>{mode === "login" ? "AUTHENTICATE" : "REGISTER"}<ArrowRight className="w-4 h-4 ml-2" /></>
+              )}
             </Button>
             
             <Button 
               type="button" 
               variant="ghost" 
               className="w-full text-muted-foreground hover:text-foreground font-mono text-xs"
-              onClick={onSuccess}
+              onClick={handleGuestAccess}
+              disabled={isLoading}
             >
               <UserCircle className="w-4 h-4 mr-2" />
               ACCESS_GUEST_MODE
@@ -104,6 +173,7 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
             <button 
               onClick={onSwitch}
               className="text-primary font-bold hover:underline underline-offset-4"
+              disabled={isLoading}
             >
               {mode === "login" ? "Initialize" : "Login"}
             </button>

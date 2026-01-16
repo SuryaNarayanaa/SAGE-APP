@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 
 const http = httpRouter();
 
@@ -16,22 +17,22 @@ http.route({
       const { documentId, chunks, entities, status, error } = data;
 
       // Update document status
-      await ctx.runMutation(internal.documents.updateDocumentStatus, {
-        documentId,
+      await ctx.runMutation(internal.internal.updateDocumentStatus, {
+        documentId: documentId as Id<"documents">,
         status,
         error,
       });
 
       // If successful, store chunks
       if (status === "completed" && chunks) {
-        await ctx.runMutation(internal.chunks.createChunks, {
+        await ctx.runMutation(internal.internal.createChunks, {
           chunks,
         });
       }
 
       // If entities were extracted, store them
       if (entities && entities.length > 0) {
-        await ctx.runMutation(internal.entities.createEntities, {
+        await ctx.runMutation(internal.internal.createEntities, {
           entities,
         });
       }
@@ -71,8 +72,8 @@ http.route({
       const data = await request.json();
       const { jobId, status, progress, error, result } = data;
 
-      await ctx.runMutation(internal.jobs.updateJobStatus, {
-        jobId,
+      await ctx.runMutation(internal.internal.updateJobStatus, {
+        jobId: jobId as Id<"jobs">,
         status,
         progress,
         error,
@@ -182,7 +183,7 @@ http.route({
 http.route({
   path: "/webhook/processing-complete",
   method: "OPTIONS",
-  handler: httpAction(async (_, request) => {
+  handler: httpAction(async () => {
     return new Response(null, {
       headers: new Headers({
         "Access-Control-Allow-Origin": "*",
@@ -197,7 +198,7 @@ http.route({
 http.route({
   path: "/webhook/job-status",
   method: "OPTIONS",
-  handler: httpAction(async (_, request) => {
+  handler: httpAction(async () => {
     return new Response(null, {
       headers: new Headers({
         "Access-Control-Allow-Origin": "*",

@@ -10,7 +10,8 @@ import {
   Cpu,
   Save,
   Trash2,
-  ExternalLink
+  ExternalLink,
+  LogOut
 } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -18,9 +19,15 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
+import { useAuth } from "@/providers/AuthProvider"
 
-export function Settings() {
+interface SettingsProps {
+  onLogout?: () => void
+}
+
+export function Settings({ onLogout }: SettingsProps) {
   const [activeSection, setActiveSection] = React.useState("profile")
+  const { user } = useAuth()
 
   const sections = [
     { id: "profile", label: "Profile", icon: User },
@@ -59,21 +66,21 @@ export function Settings() {
                 <CardDescription>Update your personal details and how others see you.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
-                <div className="flex items-center gap-6">
+                   <div className="flex items-center gap-6">
                   <div className="relative group">
                     <div className="w-20 h-20 rounded-full bg-primary/20 flex items-center justify-center border-2 border-primary/30 group-hover:border-primary/60 transition-colors overflow-hidden">
-                       <span className="text-2xl font-bold text-primary">JD</span>
+                       <span className="text-2xl font-bold text-primary">{user?.name?.substring(0, 2).toUpperCase() || "U"}</span>
                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer">
                           <Monitor className="w-5 h-5 text-white" />
                        </div>
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <h4 className="font-bold text-lg">John Doe</h4>
-                    <p className="text-sm text-muted-foreground">Joined SAGE Enterprise on Jan 05, 2026</p>
+                    <h4 className="font-bold text-lg">{user?.name || "User"}</h4>
+                    <p className="text-sm text-muted-foreground">{user?.email || "user@sage.ai"}</p>
                     <div className="flex gap-2 pt-2">
-                       <Badge variant="secondary" className="bg-primary/10 text-primary border-none text-[10px] px-2">Pro Plan</Badge>
-                       <Badge variant="outline" className="text-[10px] border-border/50">Admin</Badge>
+                       <Badge variant="secondary" className="bg-primary/10 text-primary border-none text-[10px] px-2">Free Plan</Badge>
+                       <Badge variant="outline" className="text-[10px] border-border/50">{user?.role || "User"}</Badge>
                     </div>
                   </div>
                 </div>
@@ -81,11 +88,11 @@ export function Settings() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Full Name</label>
-                    <Input defaultValue="John Doe" className="bg-background/50 border-border/50" />
+                    <Input defaultValue={user?.name || ""} className="bg-background/50 border-border/50" />
                   </div>
                   <div className="space-y-2">
                     <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Email Address</label>
-                    <Input defaultValue="john.doe@enterprise.com" className="bg-background/50 border-border/50" />
+                    <Input defaultValue={user?.email || ""} className="bg-background/50 border-border/50" />
                   </div>
                 </div>
               </CardContent>
@@ -102,7 +109,19 @@ export function Settings() {
                   <CardTitle className="text-destructive">Danger Zone</CardTitle>
                   <CardDescription>Irreversible actions for your account.</CardDescription>
                </CardHeader>
-               <CardContent className="p-6">
+               <CardContent className="p-6 space-y-4">
+                  {onLogout && (
+                    <div className="flex items-center justify-between p-4 rounded-xl border border-border/40 bg-background/30">
+                      <div>
+                         <h5 className="font-bold text-sm">Sign Out</h5>
+                         <p className="text-xs text-muted-foreground mt-1">Sign out of your account on this device.</p>
+                      </div>
+                      <Button variant="outline" size="sm" className="gap-2" onClick={onLogout}>
+                         <LogOut className="w-4 h-4" />
+                         Sign Out
+                      </Button>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between p-4 rounded-xl border border-destructive/20 bg-destructive/5">
                      <div>
                         <h5 className="font-bold text-sm">Delete Account</h5>

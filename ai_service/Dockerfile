@@ -2,21 +2,14 @@
 FROM python:3.11-slim
 
 # Install system dependencies
-RUN apt-get update && apt-get install -y \
-    # For Tesseract OCR
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
     tesseract-ocr \
-    tesseract-ocr-eng \
-    # For OpenCV
-    libgl1-mesa-glx \
-    libglib2.0-0 \
-    # For audio/video processing
     ffmpeg \
-    # For PDF processing
     ghostscript \
-    # Build tools
-    gcc \
-    g++ \
-    && rm -rf /var/lib/apt/lists/*
+    build-essential \
+    git \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Set working directory
 WORKDIR /app

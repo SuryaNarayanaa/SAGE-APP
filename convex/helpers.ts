@@ -1,5 +1,3 @@
-import { Doc, Id } from "./_generated/dataModel";
-
 /**
  * Format a file size in bytes to a human-readable string
  */
@@ -197,7 +195,7 @@ export function debounce<T extends (...args: any[]) => any>(
   func: T,
   wait: number
 ): (...args: Parameters<T>) => void {
-  let timeout: NodeJS.Timeout | null = null;
+  let timeout: ReturnType<typeof setTimeout> | null = null;
 
   return function (...args: Parameters<T>) {
     if (timeout) clearTimeout(timeout);

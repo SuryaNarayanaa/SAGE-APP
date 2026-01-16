@@ -18,6 +18,7 @@ import type * as documents from "../documents.js";
 import type * as entities from "../entities.js";
 import type * as helpers from "../helpers.js";
 import type * as http from "../http.js";
+import type * as internal_ from "../internal.js";
 import type * as jobs from "../jobs.js";
 import type * as queries from "../queries.js";
 import type * as search from "../search.js";
@@ -41,6 +42,7 @@ declare const fullApi: ApiFromModules<{
   entities: typeof entities;
   helpers: typeof helpers;
   http: typeof http;
+  internal: typeof internal_;
   jobs: typeof jobs;
   queries: typeof queries;
   search: typeof search;

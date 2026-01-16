@@ -10,10 +10,12 @@ import logging
 import uuid
 import tempfile
 import os
+import httpx
 
 from ...ingestion.orchestrator import orchestrator
 from ...knowledge_graph.graph_builder import graph_builder
 from ...knowledge_graph.neo4j_client import neo4j_client
+from ...services.convex_client import convex_client
 
 
 logger = logging.getLogger(__name__)
@@ -27,18 +29,15 @@ class ProcessRequest(BaseModel):
     document_id: str = Field(..., description="Convex document ID")
     filename: str = Field(..., description="Original filename")
     file_type: str = Field(..., description="File type")
-    callback_url: Optional[str] = Field(
-        None, description="Webhook URL for completion callback"
-    )
+    file_url: Optional[str] = Field(None, description="Direct URL to download the file")
+    callback_url: Optional[str] = Field(None, description="Webhook URL for completion callback")
 
 
 class ProcessURLRequest(BaseModel):
     """Request to process a URL."""
 
     url: str = Field(..., description="URL to process (web page or YouTube)")
-    document_id: Optional[str] = Field(
-        None, description="Document ID (generated if not provided)"
-    )
+    document_id: Optional[str] = Field(None, description="Document ID (generated if not provided)")
 
 
 class ProcessResponse(BaseModel):
@@ -68,24 +67,87 @@ async def process_document(request: ProcessRequest, background_tasks: Background
     logger.info(f"Processing document: {request.filename}")
 
     try:
-        # TODO: Download file from Convex storage
-        # For now, this is a placeholder - actual implementation
-        # would fetch from Convex using the storage_id
+        temp_path = None
 
-        # Process the file
-        # In production, this would download from Convex first
-        # result = await orchestrator.process(file_path)
+        # Download file from URL if provided
+        if request.file_url:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(request.file_url)
+                response.raise_for_status()
 
-        return ProcessResponse(
-            success=True,
-            document_id=request.document_id,
-            message=f"Document {request.filename} queued for processing",
-            chunk_count=0,
-            entity_count=0,
-        )
+                # Determine file extension
+                ext = os.path.splitext(request.filename)[1] or f".{request.file_type}"
 
+                # Save to temp file
+                with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_file:
+                    temp_file.write(response.content)
+                    temp_path = temp_file.name
+        else:
+            # Try to download from Convex storage using storage_id
+            temp_path_result = await convex_client.download_file(request.storage_id)
+            if temp_path_result:
+                temp_path = str(temp_path_result)
+
+        if not temp_path:
+            return ProcessResponse(
+                success=True,
+                document_id=request.document_id,
+                message=f"Document {request.filename} queued for processing (no file URL provided)",
+                chunk_count=0,
+                entity_count=0,
+            )
+
+        try:
+            # Parse the file
+            result = await orchestrator.process(temp_path)
+
+            if not result.success:
+                # Update Convex with failure
+                await convex_client.update_document_status(
+                    request.document_id, "failed", result.error
+                )
+                raise HTTPException(status_code=400, detail=result.error)
+
+            # Build knowledge graph
+            document = await graph_builder.build_from_parser_result(
+                result=result,
+                document_id=request.document_id,
+                filename=request.filename,
+                file_type=request.file_type,
+            )
+
+            # Update Convex with success
+            await convex_client.update_document_status(
+                request.document_id,
+                "completed",
+                metadata={
+                    "chunk_count": document.chunk_count,
+                    "entity_count": document.entity_count,
+                },
+            )
+
+            return ProcessResponse(
+                success=True,
+                document_id=request.document_id,
+                message=f"Document {request.filename} processed successfully",
+                chunk_count=document.chunk_count,
+                entity_count=document.entity_count,
+            )
+
+        finally:
+            # Clean up temp file
+            if temp_path and os.path.exists(temp_path):
+                os.unlink(temp_path)
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"Processing failed: {e}")
+        # Update Convex with failure
+        try:
+            await convex_client.update_document_status(request.document_id, "failed", str(e))
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -111,9 +173,7 @@ async def process_url(request: ProcessURLRequest):
             result=result,
             document_id=document_id,
             filename=request.url,
-            file_type=result.contents[0].content_type.value
-            if result.contents
-            else "web",
+            file_type=result.contents[0].content_type.value if result.contents else "web",
         )
 
         return ProcessResponse(
@@ -203,12 +263,8 @@ async def get_processing_status(document_id: str):
             "status": document.status,
             "chunk_count": document.chunk_count,
             "entity_count": document.entity_count,
-            "created_at": document.created_at.isoformat()
-            if document.created_at
-            else None,
-            "processed_at": document.processed_at.isoformat()
-            if document.processed_at
-            else None,
+            "created_at": document.created_at.isoformat() if document.created_at else None,
+            "processed_at": document.processed_at.isoformat() if document.processed_at else None,
         }
 
     except HTTPException:

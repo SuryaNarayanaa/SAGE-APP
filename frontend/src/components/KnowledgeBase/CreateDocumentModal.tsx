@@ -1,10 +1,11 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useCallback } from "react"
+import { useDropzone } from "react-dropzone"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useForm } from "react-hook-form"
 import * as z from "zod"
-import { Upload, FileText, Globe, Youtube, Image, Video, Music } from "lucide-react"
+import { Upload, FileText, Globe, Youtube, Image, Video, Music, X, Loader2, CheckCircle } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -34,6 +35,10 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { useAuth } from "@/providers/AuthProvider"
+import { useFileUpload, useDocumentProcessing } from "@/hooks/useConvex"
+import { useMutation } from "convex/react"
+import { api } from "../../../../convex/_generated/api"
 
 const formSchema = z.object({
   filename: z.string().min(2, {
@@ -51,14 +56,26 @@ interface CreateDocumentModalProps {
   children?: React.ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  onSuccess?: () => void
 }
 
-export function CreateDocumentModal({ children, open, onOpenChange }: CreateDocumentModalProps) {
+type UploadState = "idle" | "uploading" | "processing" | "success" | "error"
+
+export function CreateDocumentModal({ children, open, onOpenChange, onSuccess }: CreateDocumentModalProps) {
   const [internalOpen, setInternalOpen] = useState(false)
   const isControlled = open !== undefined
   
   const isOpen = isControlled ? open : internalOpen
   const setIsOpen = isControlled ? onOpenChange! : setInternalOpen
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [uploadState, setUploadState] = useState<UploadState>("idle")
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+
+  const { userId } = useAuth()
+  const { uploadFile } = useFileUpload()
+  const { processDocument } = useDocumentProcessing()
+  const uploadDocument = useMutation(api.documents.uploadDocument)
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -69,18 +86,125 @@ export function CreateDocumentModal({ children, open, onOpenChange }: CreateDocu
     },
   })
 
-  function onSubmit(values: z.infer<typeof formSchema>) {
-    // This would normally call a Convex mutation
-    console.log("Submitting:", values)
-    
-    // Simulate API call
-    setTimeout(() => {
-      setIsOpen(false)
-      form.reset()
-    }, 1000)
+  // File dropzone setup
+  const onDrop = useCallback((acceptedFiles: File[]) => {
+    if (acceptedFiles.length > 0) {
+      const file = acceptedFiles[0]
+      setSelectedFile(file)
+      form.setValue("filename", file.name)
+      
+      // Auto-detect file type
+      const ext = file.name.split(".").pop()?.toLowerCase() || ""
+      const typeMap: Record<string, "pdf" | "image" | "audio" | "video"> = {
+        pdf: "pdf",
+        png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image",
+        mp3: "audio", wav: "audio", m4a: "audio", ogg: "audio",
+        mp4: "video", webm: "video", mov: "video", avi: "video",
+      }
+      if (typeMap[ext]) {
+        form.setValue("fileType", typeMap[ext])
+      }
+    }
+  }, [form])
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    multiple: false,
+    accept: {
+      'application/pdf': ['.pdf'],
+      'image/*': ['.png', '.jpg', '.jpeg', '.gif', '.webp'],
+      'audio/*': ['.mp3', '.wav', '.m4a', '.ogg'],
+      'video/*': ['.mp4', '.webm', '.mov', '.avi'],
+    }
+  })
+
+  const handleClose = () => {
+    setIsOpen(false)
+    setSelectedFile(null)
+    setUploadState("idle")
+    setErrorMessage(null)
+    form.reset()
+  }
+
+  async function onSubmit(values: z.infer<typeof formSchema>) {
+    if (!userId) {
+      setErrorMessage("You must be logged in to upload documents")
+      return
+    }
+
+    setUploadState("uploading")
+    setErrorMessage(null)
+
+    try {
+      // Handle URL-based sources (web, youtube)
+      if (values.fileType === "web" || values.fileType === "youtube") {
+        if (!values.url) {
+          throw new Error("URL is required for web and YouTube sources")
+        }
+
+        // Create document record for URL
+        const documentId = await uploadDocument({
+          filename: values.url,
+          fileType: values.fileType,
+          userId,
+          isPublic: values.isPublic,
+          tags: values.tags ? values.tags.split(",").map(t => t.trim()) : undefined,
+          metadata: {
+            size: 0,
+            url: values.url,
+          },
+        })
+
+        setUploadState("processing")
+
+        // Trigger processing
+        try {
+          await processDocument(documentId, "full")
+        } catch (e) {
+          console.warn("Processing trigger failed (AI service may be offline):", e)
+        }
+
+        setUploadState("success")
+        setTimeout(() => {
+          handleClose()
+          onSuccess?.()
+        }, 1500)
+        return
+      }
+
+      // Handle file upload
+      if (!selectedFile) {
+        throw new Error("Please select a file to upload")
+      }
+
+      // Upload file to Convex storage
+      const { documentId } = await uploadFile(selectedFile, userId)
+
+      setUploadState("processing")
+
+      // Trigger AI processing
+      try {
+        await processDocument(documentId, "full")
+      } catch (e) {
+        console.warn("Processing trigger failed (AI service may be offline):", e)
+        // Document is still uploaded, just not processed yet
+      }
+
+      setUploadState("success")
+      setTimeout(() => {
+        handleClose()
+        onSuccess?.()
+      }, 1500)
+
+    } catch (error) {
+      console.error("Upload failed:", error)
+      setUploadState("error")
+      setErrorMessage(error instanceof Error ? error.message : "Upload failed")
+    }
   }
 
   const fileType = form.watch("fileType")
+  const isUrlType = fileType === "web" || fileType === "youtube"
 
   return (
     <Dialog open={isOpen} onOpenChange={setIsOpen}>
@@ -123,7 +247,7 @@ export function CreateDocumentModal({ children, open, onOpenChange }: CreateDocu
               )}
             />
 
-            {(fileType === "web" || fileType === "youtube") ? (
+            {isUrlType ? (
               <FormField
                 control={form.control}
                 name="url"
@@ -138,22 +262,67 @@ export function CreateDocumentModal({ children, open, onOpenChange }: CreateDocu
                 )}
               />
             ) : (
-              <FormField
-                control={form.control}
-                name="filename"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Filename</FormLabel>
-                    <FormControl>
-                      <Input placeholder="e.g. Q4 Report.pdf" {...field} />
-                    </FormControl>
-                    <FormDescription>
-                      {fileType ? "We'll upload this file to secure storage." : "Select a type first."}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+              <>
+                {/* File Dropzone */}
+                <div
+                  {...getRootProps()}
+                  className={`
+                    border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-colors
+                    ${isDragActive ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"}
+                    ${selectedFile ? "bg-muted/30" : ""}
+                  `}
+                >
+                  <input {...getInputProps()} />
+                  {selectedFile ? (
+                    <div className="flex items-center justify-center gap-3">
+                      <FileText className="w-8 h-8 text-primary" />
+                      <div className="text-left">
+                        <p className="font-medium text-sm">{selectedFile.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {(selectedFile.size / 1024 / 1024).toFixed(2)} MB
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="ml-2"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setSelectedFile(null)
+                          form.setValue("filename", "")
+                        }}
+                      >
+                        <X className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  ) : (
+                    <div>
+                      <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
+                      <p className="text-sm text-muted-foreground">
+                        {isDragActive ? "Drop the file here" : "Drag & drop a file, or click to select"}
+                      </p>
+                      <p className="text-xs text-muted-foreground/60 mt-1">
+                        PDF, Images, Audio, Video (max 100MB)
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <FormField
+                  control={form.control}
+                  name="filename"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Filename</FormLabel>
+                      <FormControl>
+                        <Input placeholder="e.g. Q4 Report.pdf" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </>
             )}
 
             <FormField
@@ -192,10 +361,37 @@ export function CreateDocumentModal({ children, open, onOpenChange }: CreateDocu
               )}
             />
 
+            {errorMessage && (
+              <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-3 text-sm text-destructive">
+                {errorMessage}
+              </div>
+            )}
+
             <DialogFooter>
-              <Button type="submit" disabled={form.formState.isSubmitting}>
-                {form.formState.isSubmitting && <Upload className="mr-2 h-4 w-4 animate-spin" />}
-                {fileType === "web" || fileType === "youtube" ? "Add Link" : "Upload File"}
+              <Button 
+                type="button" 
+                variant="outline" 
+                onClick={handleClose}
+                disabled={uploadState === "uploading" || uploadState === "processing"}
+              >
+                Cancel
+              </Button>
+              <Button 
+                type="submit" 
+                disabled={uploadState !== "idle" && uploadState !== "error"}
+              >
+                {uploadState === "uploading" && (
+                  <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Uploading...</>
+                )}
+                {uploadState === "processing" && (
+                  <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Processing...</>
+                )}
+                {uploadState === "success" && (
+                  <><CheckCircle className="mr-2 h-4 w-4" /> Done!</>
+                )}
+                {(uploadState === "idle" || uploadState === "error") && (
+                  <>{isUrlType ? "Add Link" : "Upload File"}</>
+                )}
               </Button>
             </DialogFooter>
           </form>

@@ -1,10 +1,11 @@
 import { v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
-import { internal } from "./_generated/api";
-import { Id } from "./_generated/dataModel";
+import { internal, api } from "./_generated/api";
 
 // Configuration for Python AI service
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
+// Note: In Convex actions, environment variables should be accessed via process.env
+// but we need to handle the case where it might not be available
+const AI_SERVICE_URL = "http://localhost:8000";
 
 /**
  * Trigger document processing in Python AI service
@@ -17,7 +18,7 @@ export const triggerDocumentProcessing = action({
   handler: async (ctx, args) => {
     try {
       // Get document details
-      const document = await ctx.runQuery(internal.documents.getDocument, {
+      const document = await ctx.runQuery(api.documents.getDocument, {
         documentId: args.documentId,
       });
 
@@ -25,6 +26,54 @@ export const triggerDocumentProcessing = action({
         throw new Error("Document not found");
       }
 
+      // Update status to processing
+      await ctx.runMutation(api.documents.updateStatus, {
+        documentId: args.documentId,
+        status: "processing",
+      });
+
+      // For URL-based documents (web, youtube), use process-url endpoint
+      if (document.fileType === "web" || document.fileType === "youtube") {
+        const url = document.metadata?.url;
+        if (!url) {
+          throw new Error("URL not found in document metadata");
+        }
+
+        const response = await fetch(`${AI_SERVICE_URL}/ingest/process-url`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            url,
+            document_id: args.documentId,
+          }),
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new Error(`AI service error: ${errorText}`);
+        }
+
+        const result = await response.json();
+
+        // Update document status
+        await ctx.runMutation(api.documents.updateStatus, {
+          documentId: args.documentId,
+          status: result.success ? "completed" : "failed",
+          error: result.success ? undefined : result.message,
+        });
+
+        return {
+          success: result.success,
+          documentId: args.documentId,
+          message: result.message,
+          chunkCount: result.chunk_count,
+          entityCount: result.entity_count,
+        };
+      }
+
+      // For file-based documents
       if (!document.storageId) {
         throw new Error("Document has no storage ID");
       }
@@ -37,25 +86,25 @@ export const triggerDocumentProcessing = action({
       }
 
       // Create processing job
-      const jobId = await ctx.runMutation(internal.jobs.createJob, {
+      const jobId: string = await ctx.runMutation(internal.internal.createJob, {
         documentId: args.documentId,
         jobType: args.processingType || "full",
         progress: 0,
       });
 
-      // Call Python AI service
-      const response = await fetch(`${AI_SERVICE_URL}/api/process`, {
+      // Call Python AI service with the file URL
+      const response = await fetch(`${AI_SERVICE_URL}/ingest/process`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          documentId: args.documentId,
-          jobId,
-          fileUrl,
+          storage_id: document.storageId,
+          document_id: args.documentId,
           filename: document.filename,
-          fileType: document.fileType,
-          processingType: args.processingType || "full",
+          file_type: document.fileType,
+          file_url: fileUrl,
+          callback_url: "/webhook/processing-complete",
         }),
       });
 
@@ -64,11 +113,9 @@ export const triggerDocumentProcessing = action({
         throw new Error(`AI service error: ${errorText}`);
       }
 
-      const result = await response.json();
-
-      // Update job status
-      await ctx.runMutation(internal.jobs.updateJobStatus, {
-        jobId,
+      await response.json();
+      await ctx.runMutation(internal.internal.updateJobStatus, {
+        jobId: jobId as any,
         status: "running",
         progress: 10,
       });
@@ -76,13 +123,14 @@ export const triggerDocumentProcessing = action({
       return {
         success: true,
         jobId,
+        documentId: args.documentId,
         message: "Processing started",
       };
     } catch (error) {
       console.error("Error triggering document processing:", error);
       
       // Update document status to failed
-      await ctx.runMutation(internal.documents.updateDocumentStatus, {
+      await ctx.runMutation(api.documents.updateStatus, {
         documentId: args.documentId,
         status: "failed",
         error: error instanceof Error ? error.message : "Unknown error",
@@ -101,25 +149,21 @@ export const queryAI = action({
     userId: v.string(),
     question: v.string(),
     documentIds: v.optional(v.array(v.id("documents"))),
+    useWebSearch: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     try {
-      // Create query record
-      const queryId = await ctx.runMutation(internal.queries.createQuery, {
-        userId: args.userId,
-        question: args.question,
-      });
-
       // Call Python AI service for answer generation
-      const response = await fetch(`${AI_SERVICE_URL}/api/query`, {
+      const response = await fetch(`${AI_SERVICE_URL}/query/ask`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          queryId,
           question: args.question,
-          documentIds: args.documentIds,
+          document_ids: args.documentIds?.map(id => id.toString()),
+          use_web_search: args.useWebSearch ?? true,
+          max_contexts: 10,
         }),
       });
 
@@ -130,30 +174,85 @@ export const queryAI = action({
 
       const result = await response.json();
 
-      // Update query with answer and citations
-      await ctx.runMutation(internal.queries.updateQuery, {
-        queryId,
-        answer: result.answer,
-        status: "completed",
-      });
-
-      // Store citations
-      if (result.citations && result.citations.length > 0) {
-        await ctx.runMutation(internal.citations.createCitations, {
-          citations: result.citations.map((citation: any) => ({
-            ...citation,
-            queryId,
-          })),
-        });
-      }
-
+      // Format response
       return {
-        queryId,
         answer: result.answer,
-        citations: result.citations,
+        citations: result.citations?.map((c: any) => ({
+          sourceType: c.source_type,
+          sourceFile: c.snippet?.substring(0, 50) || "Source",
+          snippet: c.snippet,
+          pageNumber: c.page_number,
+          timestampStart: c.timestamp_start,
+          timestampEnd: c.timestamp_end,
+          url: c.url,
+        })) || [],
+        confidence: result.confidence,
+        webAnswer: result.web_answer,
       };
     } catch (error) {
       console.error("Error querying AI:", error);
+      throw error;
+    }
+  },
+});
+
+/**
+ * Stream query response from AI service
+ */
+export const queryAIStream = action({
+  args: {
+    question: v.string(),
+    documentIds: v.optional(v.array(v.id("documents"))),
+    useWebSearch: v.optional(v.boolean()),
+  },
+  handler: async (_ctx, args) => {
+    // Note: Convex actions don't support streaming responses directly
+    // For streaming, the frontend should call the AI service directly
+    // This action returns the endpoint URL for the frontend to use
+    return {
+      streamUrl: `${AI_SERVICE_URL}/query/ask-stream`,
+      params: {
+        question: args.question,
+        document_ids: args.documentIds?.map(id => id.toString()),
+        use_web_search: args.useWebSearch ?? true,
+      },
+    };
+  },
+});
+
+/**
+ * Search documents without generating an answer
+ */
+export const searchDocuments = action({
+  args: {
+    query: v.string(),
+    searchType: v.optional(v.string()), // "vector", "graph", "web", "hybrid"
+    topK: v.optional(v.number()),
+    documentIds: v.optional(v.array(v.id("documents"))),
+  },
+  handler: async (_ctx, args) => {
+    try {
+      const response = await fetch(`${AI_SERVICE_URL}/query/search`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          query: args.query,
+          search_type: args.searchType || "hybrid",
+          top_k: args.topK || 10,
+          document_ids: args.documentIds?.map(id => id.toString()),
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`AI service error: ${errorText}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      console.error("Error searching documents:", error);
       throw error;
     }
   },
@@ -170,7 +269,7 @@ export const extractEntities = internalAction({
   handler: async (ctx, args) => {
     try {
       // Get document and chunks
-      const document = await ctx.runQuery(internal.documents.getDocument, {
+      const document = await ctx.runQuery(api.documents.getDocument, {
         documentId: args.documentId,
       });
 
@@ -178,30 +277,21 @@ export const extractEntities = internalAction({
         throw new Error("Document not found");
       }
 
-      let chunks;
-      if (args.chunkIds) {
-        chunks = await Promise.all(
-          args.chunkIds.map((chunkId) =>
-            ctx.runQuery(internal.chunks.getChunk, { chunkId })
-          )
-        );
-      } else {
-        chunks = await ctx.runQuery(internal.chunks.getDocumentChunks, {
-          documentId: args.documentId,
-        });
-      }
+      const chunks = await ctx.runQuery(api.chunks.getDocumentChunks, {
+        documentId: args.documentId,
+      });
 
       // Call Python AI service for entity extraction
-      const response = await fetch(`${AI_SERVICE_URL}/api/extract-entities`, {
+      const response = await fetch(`${AI_SERVICE_URL}/graph/extract-entities`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          documentId: args.documentId,
+          document_id: args.documentId,
           chunks: chunks.map((chunk: any) => ({
-            id: chunk?._id,
-            content: chunk?.content,
+            id: chunk._id,
+            content: chunk.content,
           })),
         }),
       });
@@ -215,14 +305,19 @@ export const extractEntities = internalAction({
 
       // Store extracted entities
       if (result.entities && result.entities.length > 0) {
-        await ctx.runMutation(internal.entities.createEntities, {
-          entities: result.entities,
+        await ctx.runMutation(internal.internal.createEntities, {
+          entities: result.entities.map((e: any) => ({
+            name: e.name,
+            entityType: e.type,
+            documentId: args.documentId,
+            chunkIds: e.chunk_ids || [],
+          })),
         });
       }
 
       return {
         success: true,
-        entityCount: result.entities.length,
+        entityCount: result.entities?.length || 0,
       };
     } catch (error) {
       console.error("Error extracting entities:", error);
@@ -240,21 +335,20 @@ export const buildKnowledgeGraph = internalAction({
   },
   handler: async (ctx, args) => {
     try {
-      const jobId = await ctx.runMutation(internal.jobs.createJob, {
+      const jobId = await ctx.runMutation(internal.internal.createJob, {
         documentId: args.documentId,
         jobType: "graph_building",
         progress: 0,
       });
 
       // Call Python AI service to build knowledge graph
-      const response = await fetch(`${AI_SERVICE_URL}/api/build-graph`, {
+      const response = await fetch(`${AI_SERVICE_URL}/graph/build`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          documentId: args.documentId,
-          jobId,
+          document_id: args.documentId,
         }),
       });
 
@@ -265,18 +359,49 @@ export const buildKnowledgeGraph = internalAction({
 
       const result = await response.json();
 
-      await ctx.runMutation(internal.jobs.completeJob, {
+      await ctx.runMutation(internal.internal.completeJob, {
         jobId,
         result,
       });
 
       return {
         success: true,
-        nodeCount: result.nodeCount,
-        relationshipCount: result.relationshipCount,
+        nodeCount: result.node_count,
+        relationshipCount: result.relationship_count,
       };
     } catch (error) {
       console.error("Error building knowledge graph:", error);
+      throw error;
+    }
+  },
+});
+
+/**
+ * Get graph visualization data
+ */
+export const getGraphVisualization = action({
+  args: {
+    documentId: v.optional(v.id("documents")),
+    depth: v.optional(v.number()),
+  },
+  handler: async (_ctx, args) => {
+    try {
+      const params = new URLSearchParams();
+      if (args.documentId) params.append("document_id", args.documentId);
+      if (args.depth) params.append("depth", args.depth.toString());
+
+      const response = await fetch(`${AI_SERVICE_URL}/graph/visualize?${params}`, {
+        method: "GET",
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`AI service error: ${errorText}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      console.error("Error getting graph visualization:", error);
       throw error;
     }
   },
