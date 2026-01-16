@@ -83,12 +83,7 @@ export function Dashboard({
     return `${Math.floor(seconds / 86400)}d ago`;
   }
 
-  const displayDocs = recentDocsData || [
-    { _id: "1", filename: "Q4 Finance Report.pdf", fileType: "pdf", uploadedAt: Date.now() - 7200000, status: "completed" },
-    { _id: "2", filename: "Project Roadmap 2026.docx", fileType: "docx", uploadedAt: Date.now() - 18000000, status: "completed" },
-    { _id: "3", filename: "Team Sync Recording.mp4", fileType: "video", uploadedAt: Date.now() - 86400000, status: "processing" },
-    { _id: "4", filename: "Competitor Analysis.pdf", fileType: "pdf", uploadedAt: Date.now() - 172800000, status: "completed" },
-  ]
+  const displayDocs = recentDocsData || []
 
   return (
     <div className="space-y-8">

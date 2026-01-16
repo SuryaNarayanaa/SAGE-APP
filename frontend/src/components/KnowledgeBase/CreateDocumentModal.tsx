@@ -36,9 +36,7 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useAuth } from "@/providers/AuthProvider"
-import { useFileUpload, useDocumentProcessing } from "@/hooks/useConvex"
-import { useMutation } from "convex/react"
-import { api } from "../../../../convex/_generated/api"
+import { useFileUpload, useUrlProcessing } from "@/hooks/useAPI"
 
 const formSchema = z.object({
   filename: z.string().min(2, {
@@ -74,8 +72,7 @@ export function CreateDocumentModal({ children, open, onOpenChange, onSuccess }:
 
   const { userId } = useAuth()
   const { uploadFile } = useFileUpload()
-  const { processDocument } = useDocumentProcessing()
-  const uploadDocument = useMutation(api.documents.uploadDocument)
+  const { processUrl } = useUrlProcessing()
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -142,27 +139,10 @@ export function CreateDocumentModal({ children, open, onOpenChange, onSuccess }:
           throw new Error("URL is required for web and YouTube sources")
         }
 
-        // Create document record for URL
-        const documentId = await uploadDocument({
-          filename: values.url,
-          fileType: values.fileType,
-          userId,
-          isPublic: values.isPublic,
-          tags: values.tags ? values.tags.split(",").map(t => t.trim()) : undefined,
-          metadata: {
-            size: 0,
-            url: values.url,
-          },
-        })
-
         setUploadState("processing")
-
+        
         // Trigger processing
-        try {
-          await processDocument(documentId, "full")
-        } catch (e) {
-          console.warn("Processing trigger failed (AI service may be offline):", e)
-        }
+        await processUrl(values.url, userId)
 
         setUploadState("success")
         setTimeout(() => {
@@ -177,18 +157,8 @@ export function CreateDocumentModal({ children, open, onOpenChange, onSuccess }:
         throw new Error("Please select a file to upload")
       }
 
-      // Upload file to Convex storage
-      const { documentId } = await uploadFile(selectedFile, userId)
-
-      setUploadState("processing")
-
-      // Trigger AI processing
-      try {
-        await processDocument(documentId, "full")
-      } catch (e) {
-        console.warn("Processing trigger failed (AI service may be offline):", e)
-        // Document is still uploaded, just not processed yet
-      }
+      // Upload file directly to AI Service
+      await uploadFile(selectedFile, userId)
 
       setUploadState("success")
       setTimeout(() => {

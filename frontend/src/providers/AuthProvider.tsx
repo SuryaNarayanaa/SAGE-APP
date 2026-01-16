@@ -4,9 +4,9 @@
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
-import { useMutation, useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
-import type { Id } from "../../../convex/_generated/dataModel";
+
+// Mock types since we are bypassing Convex
+type Id<_T> = string;
 
 interface User {
   _id: Id<"users">;
@@ -30,24 +30,21 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 // Storage key for persisting user ID
 const USER_ID_STORAGE_KEY = "sage_user_id";
+const USER_DATA_STORAGE_KEY = "sage_user_data";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [userId, setUserId] = useState<Id<"users"> | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   
-  const upsertUser = useMutation(api.users.upsertUser);
-  
-  // Query current user if we have an ID
-  const user = useQuery(
-    api.users.getCurrentUser,
-    userId ? { userId } : "skip"
-  );
-
   // Load persisted user ID on mount
   useEffect(() => {
     const storedUserId = localStorage.getItem(USER_ID_STORAGE_KEY);
-    if (storedUserId) {
-      setUserId(storedUserId as Id<"users">);
+    const storedUserData = localStorage.getItem(USER_DATA_STORAGE_KEY);
+    
+    if (storedUserId && storedUserData) {
+      setUserId(storedUserId);
+      setUser(JSON.parse(storedUserData));
     }
     setIsLoading(false);
   }, []);
@@ -55,23 +52,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, name: string) => {
     setIsLoading(true);
     try {
-      const newUserId = await upsertUser({ email, name });
+      // SIMULATED LOGIN
+      const newUserId = "user_" + Math.random().toString(36).substr(2, 9);
+      const newUser: User = {
+        _id: newUserId,
+        email,
+        name,
+        role: "user",
+        workspaceId: "workspace_demo"
+      };
+      
       setUserId(newUserId);
+      setUser(newUser);
+      
       localStorage.setItem(USER_ID_STORAGE_KEY, newUserId);
+      localStorage.setItem(USER_DATA_STORAGE_KEY, JSON.stringify(newUser));
+      
+      // Simulate API delay
+      await new Promise(resolve => setTimeout(resolve, 500));
     } finally {
       setIsLoading(false);
     }
-  }, [upsertUser]);
+  }, []);
 
   const logout = useCallback(() => {
     setUserId(null);
+    setUser(null);
     localStorage.removeItem(USER_ID_STORAGE_KEY);
+    localStorage.removeItem(USER_DATA_STORAGE_KEY);
   }, []);
 
   const value: AuthContextType = {
-    user: user as User | null,
+    user,
     userId,
-    isLoading: isLoading || (userId !== null && user === undefined),
+    isLoading,
     isAuthenticated: userId !== null && user !== null,
     login,
     logout,

@@ -57,9 +57,7 @@ class Neo4jClient:
     async def connect(self) -> None:
         """Establish connection to Neo4j."""
         try:
-            self._driver = AsyncGraphDatabase.driver(
-                self.uri, auth=(self.user, self.password)
-            )
+            self._driver = AsyncGraphDatabase.driver(self.uri, auth=(self.user, self.password))
             # Verify connectivity
             await self._driver.verify_connectivity()
             logger.info(f"Connected to Neo4j at {self.uri}")
@@ -147,9 +145,7 @@ class Neo4jClient:
         RETURN d
         """
         async with self.session() as session:
-            await session.run(
-                query, **document.model_dump(exclude={"created_at", "processed_at"})
-            )
+            await session.run(query, **document.model_dump(exclude={"created_at", "processed_at"}))
         return document
 
     async def get_document(self, document_id: str) -> Optional[SourceDocument]:
@@ -162,9 +158,17 @@ class Neo4jClient:
                 return SourceDocument(**dict(record["d"]))
         return None
 
-    async def update_document_status(
-        self, document_id: str, status: str, **kwargs
-    ) -> None:
+    async def get_all_documents(self, limit: int = 50) -> list[SourceDocument]:
+        """Get all documents ordered by creation time."""
+        query = "MATCH (d:SourceDocument) RETURN d ORDER BY d.created_at DESC LIMIT $limit"
+        async with self.session() as session:
+            result = await session.run(query, limit=limit)
+            documents = []
+            async for record in result:
+                documents.append(SourceDocument(**dict(record["d"])))
+            return documents
+
+    async def update_document_status(self, document_id: str, status: str, **kwargs) -> None:
         """Update document processing status."""
         set_clauses = ["d.status = $status", "d.processed_at = datetime()"]
         params = {"id": document_id, "status": status}
@@ -183,49 +187,43 @@ class Neo4jClient:
         """Create a content chunk node."""
         query = """
         MATCH (d:SourceDocument {id: $document_id})
-        CREATE (c:ContentChunk {
-            id: $id,
-            content: $content,
-            embedding: $embedding,
-            page_number: $page_number,
-            timestamp_start: $timestamp_start,
-            timestamp_end: $timestamp_end,
-            chunk_index: $chunk_index,
-            document_id: $document_id,
-            convex_chunk_id: $convex_chunk_id,
-            char_count: $char_count,
-            word_count: $word_count,
-            created_at: datetime()
-        })
-        CREATE (d)-[:HAS_CHUNK]->(c)
+        MERGE (c:ContentChunk {id: $id})
+        ON CREATE SET c.created_at = datetime()
+        SET c.content = $content,
+            c.embedding = $embedding,
+            c.page_number = $page_number,
+            c.timestamp_start = $timestamp_start,
+            c.timestamp_end = $timestamp_end,
+            c.chunk_index = $chunk_index,
+            c.document_id = $document_id,
+            c.convex_chunk_id = $convex_chunk_id,
+            c.char_count = $char_count,
+            c.word_count = $word_count
+        MERGE (d)-[:HAS_CHUNK]->(c)
         RETURN c
         """
         async with self.session() as session:
             await session.run(query, **chunk.model_dump(exclude={"created_at"}))
         return chunk
 
-    async def create_chunks_batch(
-        self, chunks: list[ContentChunk]
-    ) -> list[ContentChunk]:
+    async def create_chunks_batch(self, chunks: list[ContentChunk]) -> list[ContentChunk]:
         """Create multiple chunks in a single transaction."""
         query = """
         UNWIND $chunks AS chunk
         MATCH (d:SourceDocument {id: chunk.document_id})
-        CREATE (c:ContentChunk {
-            id: chunk.id,
-            content: chunk.content,
-            embedding: chunk.embedding,
-            page_number: chunk.page_number,
-            timestamp_start: chunk.timestamp_start,
-            timestamp_end: chunk.timestamp_end,
-            chunk_index: chunk.chunk_index,
-            document_id: chunk.document_id,
-            convex_chunk_id: chunk.convex_chunk_id,
-            char_count: chunk.char_count,
-            word_count: chunk.word_count,
-            created_at: datetime()
-        })
-        CREATE (d)-[:HAS_CHUNK]->(c)
+        MERGE (c:ContentChunk {id: chunk.id})
+        ON CREATE SET c.created_at = datetime()
+        SET c.content = chunk.content,
+            c.embedding = chunk.embedding,
+            c.page_number = chunk.page_number,
+            c.timestamp_start = chunk.timestamp_start,
+            c.timestamp_end = chunk.timestamp_end,
+            c.chunk_index = chunk.chunk_index,
+            c.document_id = chunk.document_id,
+            c.convex_chunk_id = chunk.convex_chunk_id,
+            c.char_count = chunk.char_count,
+            c.word_count = chunk.word_count
+        MERGE (d)-[:HAS_CHUNK]->(c)
         """
         async with self.session() as session:
             chunks_data = [c.model_dump(exclude={"created_at"}) for c in chunks]
@@ -251,6 +249,7 @@ class Neo4jClient:
         """Create an entity node."""
         query = """
         MERGE (e:Entity {id: $id})
+        ON CREATE SET e.created_at = datetime()
         SET e.name = $name,
             e.entity_type = $entity_type,
             e.description = $description,
@@ -260,15 +259,12 @@ class Neo4jClient:
             e.source_chunk_id = $source_chunk_id,
             e.confidence = $confidence,
             e.updated_at = datetime()
-        ON CREATE SET e.created_at = datetime()
         RETURN e
         """
         async with self.session() as session:
             entity_data = entity.model_dump(exclude={"created_at", "updated_at"})
             entity_data["entity_type"] = entity.entity_type.value
-            entity_data["properties"] = str(
-                entity.properties
-            )  # Convert dict to string for Neo4j
+            entity_data["properties"] = str(entity.properties)  # Convert dict to string for Neo4j
             await session.run(query, **entity_data)
         return entity
 
@@ -277,6 +273,7 @@ class Neo4jClient:
         query = """
         UNWIND $entities AS entity
         MERGE (e:Entity {id: entity.id})
+        ON CREATE SET e.created_at = datetime()
         SET e.name = entity.name,
             e.entity_type = entity.entity_type,
             e.description = entity.description,
@@ -285,7 +282,6 @@ class Neo4jClient:
             e.source_document_id = entity.source_document_id,
             e.source_chunk_id = entity.source_chunk_id,
             e.updated_at = datetime()
-        ON CREATE SET e.created_at = datetime()
         """
         async with self.session() as session:
             entities_data = []
@@ -451,9 +447,7 @@ class Neo4jClient:
                     next_idx=context["chunk"].chunk_index + 1,
                 )
                 async for adj_record in adj_result:
-                    context["adjacent_chunks"].append(
-                        ContentChunk(**dict(adj_record["c"]))
-                    )
+                    context["adjacent_chunks"].append(ContentChunk(**dict(adj_record["c"])))
 
             if include_entities:
                 # Get mentioned entities

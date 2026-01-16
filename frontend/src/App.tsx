@@ -9,30 +9,23 @@ import { GlobalSearch } from "@/components/Search"
 import { Settings } from "@/components/Settings"
 import { AuthPage } from "@/components/Auth"
 import { useAuth } from "@/providers/AuthProvider"
-import { useUserDocuments } from "@/hooks/useConvex"
-import { useQuery } from "convex/react"
-import { api } from "../../convex/_generated/api"
-import type { Doc } from "../../convex/_generated/dataModel"
+import { useUserDocuments } from "@/hooks/useAPI"
 
 /**
- * ROOT APP COMPONENT - Integrated with Convex backend
+ * ROOT APP COMPONENT - Integrated with AI Service API
  */
 export function App() {
   const [activeTab, setActiveTab] = React.useState("dashboard")
   const [selectedDocId, setSelectedDocId] = React.useState<string | null>(null)
   const [isInitializing, setIsInitializing] = React.useState(true)
 
-  const { user, userId, isAuthenticated, isLoading: authLoading, login, logout } = useAuth()
+  const { userId, isAuthenticated, isLoading: authLoading, login, logout } = useAuth()
   
   // Fetch user documents if authenticated
   const documents = useUserDocuments(userId ?? undefined)
   
-  // Get workspace stats if user has a workspace
-  const workspaceId = user?.workspaceId
-  const workspaceStats = useQuery(
-    api.users.getWorkspaceStats,
-    workspaceId ? { workspaceId } : "skip"
-  )
+  // Mock workspace stats for now
+  const workspaceStats = { queryCount: 42 }
 
   // Simulate initialization delay
   React.useEffect(() => {
@@ -69,8 +62,8 @@ export function App() {
     return {
       documentCount: documents.length,
       queryCount: workspaceStats?.queryCount ?? 0,
-      processingDocuments: documents.filter((d: Doc<"documents">) => d.status === "processing").length,
-      completedDocuments: documents.filter((d: Doc<"documents">) => d.status === "completed").length,
+      processingDocuments: documents.filter((d: any) => d.status === "processing").length,
+      completedDocuments: documents.filter((d: any) => d.status === "completed").length,
     }
   }, [documents, workspaceStats])
 

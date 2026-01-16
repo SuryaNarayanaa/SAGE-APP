@@ -274,6 +274,31 @@ async def get_processing_status(document_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/documents")
+async def get_documents(limit: int = 50):
+    """Get all documents from the knowledge graph."""
+    try:
+        documents = await neo4j_client.get_all_documents(limit=limit)
+        return [
+            {
+                "id": doc.id,
+                "document_id": doc.id,
+                "_id": doc.id,  # For frontend compatibility
+                "filename": doc.filename,
+                "fileType": doc.file_type,
+                "status": doc.status,
+                "chunk_count": doc.chunk_count,
+                "entity_count": doc.entity_count,
+                "uploadedAt": int(doc.created_at.timestamp() * 1000) if doc.created_at else None,
+                "created_at": doc.created_at.isoformat() if doc.created_at else None,
+            }
+            for doc in documents
+        ]
+    except Exception as e:
+        logger.exception(f"Failed to fetch documents: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/supported-types", response_model=SupportedTypesResponse)
 async def get_supported_types():
     """Get list of supported file types for ingestion."""

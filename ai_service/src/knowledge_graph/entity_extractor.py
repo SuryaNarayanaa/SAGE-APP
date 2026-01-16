@@ -32,14 +32,14 @@ For each relationship, identify:
 - Object: The target entity name
 
 Return your response as a JSON object with this exact structure:
-{
+{{
   "entities": [
-    {"name": "entity name", "type": "ENTITY_TYPE", "description": "brief description"}
+    {{"name": "entity name", "type": "ENTITY_TYPE", "description": "brief description"}}
   ],
   "relationships": [
-    {"subject": "entity1", "predicate": "relationship", "object": "entity2"}
+    {{"subject": "entity1", "predicate": "relationship", "object": "entity2"}}
   ]
-}
+}}
 
 Text to analyze:
 ---
@@ -128,9 +128,7 @@ class EntityExtractor:
                 return entities, triples
 
             except json.JSONDecodeError as e:
-                logger.warning(
-                    f"Failed to parse LLM response (attempt {attempt + 1}): {e}"
-                )
+                logger.warning(f"Failed to parse LLM response (attempt {attempt + 1}): {e}")
                 if attempt == self.max_retries - 1:
                     return [], []
             except Exception as e:
@@ -236,9 +234,7 @@ class EntityExtractor:
 
         async def extract_with_limit(idx: int, text: str):
             async with semaphore:
-                chunk_id = (
-                    f"{source_document_id}_{idx}" if source_document_id else str(idx)
-                )
+                chunk_id = f"{source_document_id}_{idx}" if source_document_id else str(idx)
                 return await self.extract_entities(text, source_document_id, chunk_id)
 
         tasks = [extract_with_limit(idx, text) for idx, text in enumerate(texts)]
