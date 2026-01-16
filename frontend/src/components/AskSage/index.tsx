@@ -5,131 +5,131 @@ import {
   Globe, 
   Loader2,
   AlertCircle,
-  FileText
+  FileText,
+  RotateCcw,
+  Sparkles,
+  Clock
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/providers/AuthProvider"
+import { useSageAgent, useRateLimits } from "@/hooks/useConvexAgent"
 
 /**
- * ASK SAGE COMPONENT - Connected to AI Service
+ * ASK SAGE COMPONENT - Connected to AI Service with Agent Support
+ * 
+ * Features:
+ * - Thread-based conversations with persistence
+ * - Fallback to direct API when Convex isn't configured
+ * - Rate limit awareness and feedback
+ * - Tool call visualization
  */
 
+interface Source {
+  name: string
+  page?: number
+  snippet?: string
+  url?: string
+}
+
 interface Message {
+  id: string
   role: "user" | "assistant"
   content: string
-  sources?: Array<{
-    name: string
-    page?: number
-    snippet?: string
-    url?: string
-  }>
+  sources?: Source[]
   error?: boolean
+  toolCalls?: Array<{ name: string; args: unknown }>
+  createdAt?: number
 }
 
 interface AskSageProps {
-  // Optional document filter
   documentIds?: string[]
 }
 
+// Welcome message for new conversations
+const WELCOME_MESSAGE: Message = {
+  id: "welcome",
+  role: "assistant",
+  content: "Hello! I am SAGE. I can help you analyze your documents and answer complex questions using your knowledge graph.\n\nHow can I assist you today?",
+  createdAt: Date.now(),
+}
+
+// Suggested queries for new users
+const SUGGESTED_QUERIES = [
+  "What are the key topics in my documents?",
+  "Summarize the main findings across all sources",
+  "Find connections between entities in my knowledge base",
+  "What are the most frequently mentioned concepts?"
+]
+
 export function AskSage({ documentIds }: AskSageProps) {
   const [input, setInput] = React.useState("")
-  const [messages, setMessages] = React.useState<Message[]>([
-    { 
-      role: "assistant", 
-      content: "Hello! I am SAGE. I can help you analyze your documents and answer complex questions using your knowledge graph.\n\nHow can I assist you today?",
-    }
-  ])
-  const [isProcessing, setIsProcessing] = React.useState(false)
   const [useWebSearch, setUseWebSearch] = React.useState(true)
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
   
   const { userId, isAuthenticated } = useAuth()
+  
+  // Use the SAGE agent hook for conversation management
+  const {
+    messages: agentMessages,
+    isLoading,
+    error: agentError,
+    sendMessage,
+    clearConversation,
+  } = useSageAgent({
+    userId: userId || "anonymous",
+    onError: (error) => console.error("Agent error:", error),
+  })
 
-  // Suggested queries - generic examples for any knowledge base
-  const suggestedQueries = [
-    "What are the key topics in my documents?",
-    "Summarize the main findings across all sources",
-    "Find connections between entities in my knowledge base",
-    "What are the most frequently mentioned concepts?"
-  ]
+  // Check rate limits
+  const { rateLimitStatus } = useRateLimits(userId)
 
-  // Auto scroll to bottom
+  // Convert agent messages to display format with welcome message
+  const displayMessages = React.useMemo<Message[]>(() => {
+    if (agentMessages.length === 0) {
+      return [WELCOME_MESSAGE]
+    }
+    return [
+      WELCOME_MESSAGE,
+      ...agentMessages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        toolCalls: m.toolCalls,
+        createdAt: m.createdAt,
+      })),
+    ]
+  }, [agentMessages])
+
+  // Auto scroll to bottom on new messages
   React.useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
-  }, [messages])
+  }, [displayMessages])
 
+  // Handle sending a message
   const handleSend = async () => {
-    if (!input.trim() || isProcessing) return
+    if (!input.trim() || isLoading) return
     
     const question = input.trim()
     setInput("")
-    setIsProcessing(true)
 
-    // Add user message
-    setMessages(prev => [...prev, { role: "user", content: question }])
+    // Check authentication
+    if (!isAuthenticated || !userId) {
+      // This error will be shown through the agent hook
+      return
+    }
+
+    // Check rate limits
+    if (!rateLimitStatus.aiQueries.allowed) {
+      return
+    }
 
     try {
-      if (!isAuthenticated || !userId) {
-        // Not authenticated - show login required message
-        setMessages(prev => [...prev, { 
-          role: "assistant", 
-          content: "Authentication required to query the knowledge base.\n\nPlease log in or continue as a guest to access SAGE's AI capabilities.",
-          error: true
-        }])
-        setIsProcessing(false)
-        return
-      }
-
-      // Real AI query via direct API
-      const response = await fetch("http://localhost:8000/query/ask", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question,
-          document_ids: documentIds,
-          use_web_search: useWebSearch,
-          max_contexts: 10
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(await response.text());
-      }
-
-      const result = await response.json();
-
-      // Format sources from citations
-      const sources = result.citations?.map((citation: any) => ({
-        name: citation.document_id || citation.source_type || "Source",
-        page: citation.page_number,
-        snippet: citation.snippet,
-        url: citation.url,
-      })) || []
-
-      setMessages(prev => [...prev, { 
-        role: "assistant", 
-        content: result.answer,
-        sources
-      }])
-
+      await sendMessage(question)
     } catch (error) {
-      console.error("Query failed:", error)
-      
-      // Check if it's a connection error to AI service
-      const errorMessage = error instanceof Error ? error.message : "Unknown error"
-      const isConnectionError = errorMessage.includes("fetch") || errorMessage.includes("network")
-      
-      setMessages(prev => [...prev, { 
-        role: "assistant", 
-        content: isConnectionError 
-          ? "I couldn't connect to the AI service. Please make sure the AI service is running on http://localhost:8000.\n\nTo start the AI service:\n```\ncd ai_service\npip install -e .[dev]\nuvicorn src.api.main:app --reload\n```"
-          : `I encountered an error while processing your question: ${errorMessage}`,
-        error: true
-      }])
-    } finally {
-      setIsProcessing(false)
+      // Error is handled by the hook
+      console.error("Failed to send message:", error)
     }
   }
 
@@ -144,12 +144,42 @@ export function AskSage({ documentIds }: AskSageProps) {
     setInput(query)
   }
 
+  const handleNewConversation = () => {
+    clearConversation()
+  }
+
+  // Format rate limit retry time
+  const formatRetryTime = (retryAt?: number) => {
+    if (!retryAt) return null
+    const seconds = Math.ceil((retryAt - Date.now()) / 1000)
+    if (seconds <= 0) return null
+    return `${seconds}s`
+  }
+
+  const retryTime = formatRetryTime(rateLimitStatus.aiQueries.retryAt)
+  const isRateLimited = !rateLimitStatus.aiQueries.allowed
+
   return (
     <div className="flex flex-col h-[calc(100vh-140px)] max-w-4xl mx-auto w-full relative">
+      {/* Header with New Conversation button */}
+      {agentMessages.length > 0 && (
+        <div className="flex justify-end px-4 py-2 border-b border-border/20">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleNewConversation}
+            className="text-xs gap-1.5 text-muted-foreground hover:text-foreground"
+          >
+            <RotateCcw className="w-3 h-3" />
+            New Conversation
+          </Button>
+        </div>
+      )}
+
       {/* Chat Messages */}
       <div className="flex-1 overflow-y-auto px-4 py-6 space-y-8 scrollbar-hide">
-        {messages.map((msg, i) => (
-          <div key={i} className={cn(
+        {displayMessages.map((msg) => (
+          <div key={msg.id} className={cn(
             "flex flex-col max-w-[85%] animate-in fade-in slide-in-from-bottom-2 duration-300",
             msg.role === "user" ? "ml-auto items-end" : "items-start"
           )}>
@@ -167,6 +197,17 @@ export function AskSage({ documentIds }: AskSageProps) {
                   <span className="text-xs font-medium">Error</span>
                 </div>
               )}
+              
+              {/* Tool calls indicator */}
+              {msg.toolCalls && msg.toolCalls.length > 0 && (
+                <div className="flex items-center gap-2 mb-3 pb-2 border-b border-border/30">
+                  <Sparkles className="w-3.5 h-3.5 text-primary" />
+                  <span className="text-xs text-muted-foreground">
+                    Used: {msg.toolCalls.map(tc => tc.name).join(", ")}
+                  </span>
+                </div>
+              )}
+              
               {msg.content.split('\n').map((line: string, j: number) => (
                 <p key={j} className={j > 0 ? "mt-3" : ""}>{line}</p>
               ))}
@@ -201,7 +242,7 @@ export function AskSage({ documentIds }: AskSageProps) {
         ))}
         
         {/* Loading indicator */}
-        {isProcessing && (
+        {isLoading && (
           <div className="flex items-start">
             <div className="px-5 py-4 rounded-2xl rounded-bl-none bg-card border border-border/50 backdrop-blur-md">
               <div className="flex items-center gap-2">
@@ -216,11 +257,11 @@ export function AskSage({ documentIds }: AskSageProps) {
       </div>
 
       {/* Suggested Queries (show when few messages) */}
-      {messages.length <= 2 && !isProcessing && (
+      {agentMessages.length === 0 && !isLoading && (
         <div className="px-4 pb-4">
           <p className="text-xs text-muted-foreground mb-2 font-mono">Suggested queries:</p>
           <div className="flex flex-wrap gap-2">
-            {suggestedQueries.map((query, i) => (
+            {SUGGESTED_QUERIES.map((query, i) => (
               <button
                 key={i}
                 onClick={() => handleSuggestedQuery(query)}
@@ -236,17 +277,39 @@ export function AskSage({ documentIds }: AskSageProps) {
       {/* Input Area */}
       <div className="p-4 bg-background/50 backdrop-blur-xl sticky bottom-0 z-10 w-full border-t border-border/20">
         <div className="relative max-w-3xl mx-auto">
+          {/* Rate limit warning */}
+          {isRateLimited && (
+            <div className="mb-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-500 text-xs flex items-center gap-2">
+              <Clock className="w-3.5 h-3.5" />
+              <span>Rate limit reached. {retryTime && `Retry in ${retryTime}`}</span>
+            </div>
+          )}
+
+          {/* Agent error display */}
+          {agentError && (
+            <div className="mb-2 px-3 py-2 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-center gap-2">
+              <AlertCircle className="w-3.5 h-3.5" />
+              <span>{agentError}</span>
+            </div>
+          )}
+
           <div className={cn(
             "relative bg-card/80 border border-border/60 focus-within:border-primary/40 focus-within:ring-1 focus-within:ring-primary/10 rounded-xl shadow-lg transition-all overflow-hidden neon-border",
-            isProcessing && "opacity-80 pointer-events-none"
+            (isLoading || isRateLimited) && "opacity-80 pointer-events-none"
           )}>
             <Textarea 
-              placeholder={isAuthenticated ? "Ask a question about your documents..." : "Login to ask questions about your documents..."} 
+              placeholder={
+                !isAuthenticated 
+                  ? "Login to ask questions about your documents..." 
+                  : isRateLimited 
+                    ? "Rate limit reached. Please wait..." 
+                    : "Ask a question about your documents..."
+              } 
               className="min-h-[60px] max-h-[200px] bg-transparent border-none focus-visible:ring-0 resize-none py-4 px-4 pr-12 text-sm font-medium placeholder:text-muted-foreground/50"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={isProcessing}
+              disabled={isLoading || isRateLimited}
             />
             
             <div className="flex items-center justify-between px-3 pb-3 pt-1 border-t border-border/20 bg-muted/5">
@@ -277,10 +340,10 @@ export function AskSage({ documentIds }: AskSageProps) {
               <Button 
                 size="sm" 
                 className="h-8 w-8 p-0 rounded-lg shrink-0 bg-primary text-primary-foreground hover:bg-primary/90 shadow-[0_0_10px_rgba(var(--primary),0.4)]" 
-                disabled={!input.trim() || isProcessing}
+                disabled={!input.trim() || isLoading || isRateLimited || !isAuthenticated}
                 onClick={handleSend}
               >
-                {isProcessing ? (
+                {isLoading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Send className="w-3.5 h-3.5" />
@@ -290,7 +353,14 @@ export function AskSage({ documentIds }: AskSageProps) {
           </div>
           <div className="text-center mt-3">
              <span className="text-[10px] text-muted-foreground/40 font-mono tracking-wider uppercase">
-               {isProcessing ? "Neural Processing..." : isAuthenticated ? "SAGE v2.0 • Neural Cortex Active" : "SAGE v2.0 • Login Required"}
+               {isLoading 
+                 ? "Neural Processing..." 
+                 : isRateLimited 
+                   ? `Rate Limited ${retryTime ? `• ${retryTime}` : ""}`
+                   : isAuthenticated 
+                     ? "SAGE v2.0 • Neural Cortex Active" 
+                     : "SAGE v2.0 • Login Required"
+               }
              </span>
           </div>
         </div>
