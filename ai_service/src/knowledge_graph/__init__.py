@@ -7,8 +7,11 @@ from .models import (
     Entity,
     Relationship,
     ContentChunk,
-    Document,
-    SearchResult,
+    SourceDocument,
+    Triple,
+    GraphQueryResult,
+    EntityType,
+    RelationType,
 )
 from .neo4j_client import (
     Neo4jClient,
@@ -28,8 +31,11 @@ __all__ = [
     "Entity",
     "Relationship",
     "ContentChunk",
-    "Document",
-    "SearchResult",
+    "SourceDocument",
+    "Triple",
+    "GraphQueryResult",
+    "EntityType",
+    "RelationType",
     # Neo4j
     "Neo4jClient",
     "neo4j_client",

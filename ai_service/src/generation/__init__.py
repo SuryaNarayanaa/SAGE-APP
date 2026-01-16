@@ -16,7 +16,7 @@ from .synthesizer import (
     Citation,
     SynthesizedAnswer,
     AnswerSynthesizer,
-    answer_synthesizer,
+    synthesizer,
 )
 from .conversation import (
     Message,
@@ -25,7 +25,7 @@ from .conversation import (
     conversation_manager,
 )
 from .summarization import (
-    SummaryResult,
+    DocumentSummary,
     DocumentSummarizer,
     document_summarizer,
 )
@@ -42,14 +42,14 @@ __all__ = [
     "Citation",
     "SynthesizedAnswer",
     "AnswerSynthesizer",
-    "answer_synthesizer",
+    "synthesizer",
     # Conversation
     "Message",
     "Conversation",
     "ConversationManager",
     "conversation_manager",
     # Summarization
-    "SummaryResult",
+    "DocumentSummary",
     "DocumentSummarizer",
     "document_summarizer",
 ]

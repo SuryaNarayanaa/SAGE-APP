@@ -4,13 +4,15 @@ Document parsing and processing for various file types.
 """
 
 from .orchestrator import (
-    ProcessingResult,
     IngestionOrchestrator,
-    ingestion_orchestrator,
+    orchestrator,
 )
+from .connectors.base import ParserResult, ParsedContent, ContentType
 
 __all__ = [
-    "ProcessingResult",
+    "ParserResult",
+    "ParsedContent",
+    "ContentType",
     "IngestionOrchestrator",
-    "ingestion_orchestrator",
+    "orchestrator",
 ]

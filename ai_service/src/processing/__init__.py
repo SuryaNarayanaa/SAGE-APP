@@ -4,10 +4,9 @@ Text chunking and embedding generation.
 """
 
 from .chunking import (
-    TextChunk,
-    ChunkMetadata,
+    Chunk,
     TextChunker,
-    text_chunker,
+    chunker,
 )
 from .embeddings import (
     EmbeddingGenerator,
@@ -15,10 +14,9 @@ from .embeddings import (
 )
 
 __all__ = [
-    "TextChunk",
-    "ChunkMetadata",
+    "Chunk",
     "TextChunker",
-    "text_chunker",
+    "chunker",
     "EmbeddingGenerator",
     "embedding_generator",
 ]

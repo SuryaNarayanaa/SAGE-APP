@@ -5,18 +5,48 @@ Manages the document processing pipeline from upload to storage.
 
 import asyncio
 from pathlib import Path
-from typing import Optional, Type
+from typing import Optional
 import logging
 import mimetypes
 
 from .connectors.base import BaseParser, ParserResult, ContentType
 from .connectors.pdf_parser import PDFParser
 from .connectors.image_parser import ImageParser
-from .connectors.audio_parser import AudioParser
-from .connectors.video_parser import VideoParser
-from .connectors.youtube_parser import YouTubeParser
 from .connectors.web_parser import WebParser
-from .connectors.office_parser import ExcelParser, PowerPointParser
+
+# Optional parsers that may have dependency issues on Python 3.14
+try:
+    from .connectors.audio_parser import AudioParser
+
+    _audio_available = True
+except ImportError:
+    AudioParser = None  # type: ignore
+    _audio_available = False
+
+try:
+    from .connectors.video_parser import VideoParser
+
+    _video_available = True
+except ImportError:
+    VideoParser = None  # type: ignore
+    _video_available = False
+
+try:
+    from .connectors.youtube_parser import YouTubeParser
+
+    _youtube_available = True
+except ImportError:
+    YouTubeParser = None  # type: ignore
+    _youtube_available = False
+
+try:
+    from .connectors.office_parser import ExcelParser, PowerPointParser
+
+    _office_available = True
+except ImportError:
+    ExcelParser = None  # type: ignore
+    PowerPointParser = None  # type: ignore
+    _office_available = False
 
 
 logger = logging.getLogger(__name__)
@@ -33,13 +63,21 @@ class IngestionOrchestrator:
         self.parsers: list[BaseParser] = [
             PDFParser(),
             ImageParser(),
-            AudioParser(),
-            VideoParser(),
-            YouTubeParser(),
             WebParser(),
-            ExcelParser(),
-            PowerPointParser(),
         ]
+
+        # Add optional parsers if available
+        if _audio_available and AudioParser:
+            self.parsers.append(AudioParser())
+        if _video_available and VideoParser:
+            self.parsers.append(VideoParser())
+        if _youtube_available and YouTubeParser:
+            self.parsers.append(YouTubeParser())
+        if _office_available:
+            if ExcelParser:
+                self.parsers.append(ExcelParser())
+            if PowerPointParser:
+                self.parsers.append(PowerPointParser())
 
         # Build extension to parser mapping
         self._extension_map: dict[str, BaseParser] = {}

@@ -28,8 +28,9 @@ from .hybrid_retriever import (
 from .query_enhancement import (
     ExpandedQuery,
     QueryIntent,
-    QueryEnhancer,
-    query_enhancer,
+    QueryExpander,
+    QueryAnalyzer,
+    QueryProcessor,
 )
 
 __all__ = [
@@ -54,6 +55,7 @@ __all__ = [
     # Query Enhancement
     "ExpandedQuery",
     "QueryIntent",
-    "QueryEnhancer",
-    "query_enhancer",
+    "QueryExpander",
+    "QueryAnalyzer",
+    "QueryProcessor",
 ]

@@ -91,9 +91,8 @@ class ExcelParser(BaseParser):
                         content=full_text,
                         content_type=ContentType.SPREADSHEET,
                         source_path=str(file_path),
-                        metadata={"sheet_name": sheet_name}
+                        metadata={"sheet_name": sheet_name},
                     )
-                )
                 )
 
         wb.close()
@@ -192,9 +191,8 @@ class PowerPointParser(BaseParser):
                         content_type=ContentType.PRESENTATION,
                         source_path=str(file_path),
                         page_number=i + 1,
-                        metadata={"slide_number": i + 1}
+                        metadata={"slide_number": i + 1},
                     )
-                )
                 )
 
         return ParserResult(

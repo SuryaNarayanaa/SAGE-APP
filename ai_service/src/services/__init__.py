@@ -18,9 +18,8 @@ from .job_manager import (
     job_manager,
 )
 from .pipeline import (
-    PipelineResult,
-    IngestionPipeline,
-    ingestion_pipeline,
+    EnhancedIngestionPipeline,
+    pipeline,
 )
 
 __all__ = [
@@ -37,7 +36,6 @@ __all__ = [
     "JobManager",
     "job_manager",
     # Pipeline
-    "PipelineResult",
-    "IngestionPipeline",
-    "ingestion_pipeline",
+    "EnhancedIngestionPipeline",
+    "pipeline",
 ]
