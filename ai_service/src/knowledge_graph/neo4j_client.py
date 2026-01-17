@@ -259,6 +259,74 @@ class Neo4jClient:
 
             return summary.counters.nodes_deleted > 0
 
+    async def delete_document_by_convex_id(self, convex_document_id: str) -> bool:
+        """
+        Delete a document by its Convex document ID.
+
+        This is used when documents are deleted from the Convex frontend
+        and we need to clean up the corresponding graph data.
+
+        Args:
+            convex_document_id: The Convex document ID (not the internal Neo4j ID)
+
+        Returns:
+            True if document was found and deleted, False otherwise
+        """
+        async with self.session() as session:
+            # First, get the internal document ID
+            get_id_query = """
+            MATCH (d:SourceDocument {convex_document_id: $convex_id})
+            RETURN d.id as id
+            """
+            result = await session.run(get_id_query, convex_id=convex_document_id)
+            record = await result.single()
+
+            if not record:
+                return False
+
+            document_id = record["id"]
+
+            # Step 1: Delete entities that are ONLY linked to this document
+            orphan_entity_query = """
+            MATCH (e:Entity {source_document_id: $id})
+            WHERE NOT EXISTS {
+                MATCH (c:ContentChunk)-[:MENTIONS]->(e)
+                WHERE c.document_id <> $id
+            }
+            DETACH DELETE e
+            """
+            await session.run(orphan_entity_query, id=document_id)
+
+            # Step 2: Update surviving entities to clear stale source references
+            update_stale_entity_refs = """
+            MATCH (e:Entity)
+            WHERE e.source_document_id = $id
+            SET e.source_document_id = null, e.source_chunk_id = null
+            """
+            await session.run(update_stale_entity_refs, id=document_id)
+
+            # Step 3: Delete chunks and document
+            query = """
+            MATCH (d:SourceDocument {id: $id})
+            OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:ContentChunk)
+            DETACH DELETE c, d
+            """
+            result = await session.run(query, id=document_id)
+            summary = await result.consume()
+
+            # Step 4: Clean stale relationship source_chunk_id references
+            cleanup_rel_refs = """
+            MATCH ()-[r]->()
+            WHERE r.source_chunk_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk {id: r.source_chunk_id})
+            }
+            SET r.source_chunk_id = null
+            """
+            await session.run(cleanup_rel_refs)
+
+            return summary.counters.nodes_deleted > 0
+
     async def delete_documents_batch(self, document_ids: list[str]) -> int:
         """
         Delete multiple documents and their associated chunks and entities.
@@ -673,14 +741,12 @@ class Neo4jClient:
             record = await result.single()
             cleanup_stats["orphaned_chunks_deleted"] = record["count"] if record else 0
 
-            # 2. Delete orphaned entities (entities with no MENTIONS relationships)
+            # 2. Delete orphaned entities (entities with no MENTIONS relationships from chunks)
+            # These are entities that exist but are not mentioned by any content chunk
             orphan_entities_query = """
             MATCH (e:Entity)
             WHERE NOT EXISTS {
                 MATCH (:ContentChunk)-[:MENTIONS]->(e)
-            }
-            AND NOT EXISTS {
-                MATCH (e)-[]-()
             }
             DETACH DELETE e
             RETURN count(e) as count

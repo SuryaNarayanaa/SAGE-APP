@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 
 /**
  * Upload a new document
@@ -135,8 +136,20 @@ export const updateDocumentStorage = mutation({
 export const deleteDocument = mutation({
   args: {
     documentId: v.id("documents"),
+    skipAIServiceCleanup: v.optional(v.boolean()),  // Set to true when called from AI service
   },
   handler: async (ctx, args) => {
+    // First, verify the document exists
+    const doc = await ctx.db.get(args.documentId);
+    if (!doc) {
+      // Document already deleted or doesn't exist - not an error
+      console.log(`Document ${args.documentId} not found, may already be deleted`);
+      return { success: true, message: "Document not found" };
+    }
+
+    // Store the document ID as a string before deletion for AI service cleanup
+    const documentIdString = args.documentId as string;
+
     // Delete all chunks associated with this document
     const chunks = await ctx.db
       .query("chunks")
@@ -179,6 +192,14 @@ export const deleteDocument = mutation({
 
     // Finally, delete the document itself
     await ctx.db.delete(args.documentId);
+
+    // Schedule cleanup of AI service data (Neo4j graph nodes)
+    // Skip if this deletion was triggered by the AI service to avoid circular calls
+    if (!args.skipAIServiceCleanup) {
+      await ctx.scheduler.runAfter(0, internal.actions.deleteFromAIService, {
+        documentId: documentIdString,
+      });
+    }
 
     return { success: true };
   },

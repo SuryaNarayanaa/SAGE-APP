@@ -242,6 +242,29 @@ class ConvexClient:
         result = await self.call_mutation("documents:updateStatus", args)
         return result is not None
 
+    async def delete_document(self, document_id: str) -> bool:
+        """
+        Delete a document from Convex.
+
+        Args:
+            document_id: Convex document ID
+
+        Returns:
+            True if successful
+        """
+        try:
+            result = await self.call_mutation(
+                "documents:deleteDocument",
+                {
+                    "documentId": document_id,
+                    "skipAIServiceCleanup": True,  # Avoid circular call back to AI service
+                },
+            )
+            return result is not None
+        except Exception as e:
+            logger.error(f"Failed to delete document from Convex: {e}")
+            return False
+
     async def save_chunks(self, document_id: str, chunks: list[ConvexChunk]) -> bool:
         """
         Save processed chunks to Convex.

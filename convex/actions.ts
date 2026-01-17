@@ -439,3 +439,81 @@ export const checkAIServiceHealth = action({
     }
   },
 });
+
+/**
+ * Delete document data from AI service (Neo4j knowledge graph)
+ * This is called after a document is deleted from Convex to clean up graph data
+ */
+export const deleteFromAIService = internalAction({
+  args: {
+    documentId: v.string(),
+  },
+  handler: async (_ctx, args) => {
+    try {
+      const response = await fetch(`${AI_SERVICE_URL}/ingest/webhook/delete`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          document_id: args.documentId,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error(`Failed to delete from AI service: ${errorText}`);
+        return { success: false, error: errorText };
+      }
+
+      const result = await response.json();
+      console.log(`Deleted document ${args.documentId} from AI service:`, result);
+      return { success: true, ...result };
+    } catch (error) {
+      // Log but don't throw - AI service might be down, but Convex deletion should still succeed
+      console.error("Error deleting from AI service:", error);
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      };
+    }
+  },
+});
+
+/**
+ * Batch delete documents from AI service
+ */
+export const batchDeleteFromAIService = internalAction({
+  args: {
+    documentIds: v.array(v.string()),
+  },
+  handler: async (_ctx, args) => {
+    try {
+      const response = await fetch(`${AI_SERVICE_URL}/ingest/webhook/batch-delete`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          document_ids: args.documentIds,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error(`Failed to batch delete from AI service: ${errorText}`);
+        return { success: false, error: errorText };
+      }
+
+      const result = await response.json();
+      console.log(`Batch deleted ${args.documentIds.length} documents from AI service:`, result);
+      return { success: true, ...result };
+    } catch (error) {
+      console.error("Error batch deleting from AI service:", error);
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      };
+    }
+  },
+});

@@ -60,6 +60,7 @@ export function KnowledgeBase({
   const error = externalError ?? null
   const { deleteDocument, deleteDocumentsBatch } = useDocumentProcessing()
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [isDeleting, setIsDeleting] = useState(false)
 
   const toggleSelect = (e: React.MouseEvent, id: string) => {
     e.stopPropagation()
@@ -84,7 +85,10 @@ export function KnowledgeBase({
         setLocalDocs(prev => prev ? prev.filter(d => d._id !== docId) : null)
       }
       
+      setIsDeleting(true)
       const result = await deleteDocument(docId)
+      setIsDeleting(false)
+      
       if (result.success) {
         setSelectedIds(prev => prev.filter(id => id !== docId))
         onRefresh?.()
@@ -105,7 +109,10 @@ export function KnowledgeBase({
         setLocalDocs(prev => prev ? prev.filter(d => !idsToDelete.includes(d._id)) : null)
       }
       
+      setIsDeleting(true)
       const result = await deleteDocumentsBatch(idsToDelete)
+      setIsDeleting(false)
+      
       if (result.success) {
         setSelectedIds([])
         onRefresh?.()

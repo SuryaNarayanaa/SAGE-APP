@@ -318,6 +318,7 @@ async def get_documents(user_id: Optional[str] = None, limit: int = 50):
                 "id": doc.id,
                 "document_id": doc.id,
                 "_id": doc.id,  # For frontend compatibility
+                "convex_document_id": doc.convex_document_id,  # Include Convex ID for sync
                 "filename": doc.filename,
                 "fileType": doc.file_type,
                 "status": doc.status,
@@ -335,13 +336,33 @@ async def get_documents(user_id: Optional[str] = None, limit: int = 50):
 
 @router.delete("/document/{document_id}")
 async def delete_document(document_id: str):
-    """Delete a document and all its associated data."""
+    """Delete a document and all its associated data from Neo4j and Convex."""
     try:
+        # First, get the document to find its convex_document_id
+        doc = await neo4j_client.get_document(document_id)
+        convex_doc_id = doc.convex_document_id if doc else None
+
+        # Delete from Neo4j
         success = await neo4j_client.delete_document(document_id)
         if not success:
             raise HTTPException(status_code=404, detail="Document not found")
 
-        return {"success": True, "message": "Document deleted successfully"}
+        # Also delete from Convex if we have the Convex ID
+        convex_deleted = False
+        if convex_doc_id:
+            try:
+                convex_deleted = await convex_client.delete_document(convex_doc_id)
+                if convex_deleted:
+                    logger.info(f"Deleted document {convex_doc_id} from Convex")
+            except Exception as e:
+                # Log but don't fail - Neo4j deletion succeeded
+                logger.warning(f"Failed to delete from Convex (non-fatal): {e}")
+
+        return {
+            "success": True,
+            "message": "Document deleted successfully",
+            "convex_deleted": convex_deleted,
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -351,16 +372,119 @@ async def delete_document(document_id: str):
 
 @router.post("/documents/batch-delete")
 async def delete_documents_batch(request: BatchDeleteRequest):
-    """Delete multiple documents and their associated data."""
+    """Delete multiple documents and their associated data from Neo4j and Convex."""
     try:
+        # First, get all documents to find their convex_document_ids
+        convex_ids = []
+        for doc_id in request.document_ids:
+            doc = await neo4j_client.get_document(doc_id)
+            if doc and doc.convex_document_id:
+                convex_ids.append(doc.convex_document_id)
+
+        # Delete from Neo4j
         nodes_deleted = await neo4j_client.delete_documents_batch(request.document_ids)
+
+        # Also delete from Convex
+        convex_deleted = 0
+        for convex_id in convex_ids:
+            try:
+                if await convex_client.delete_document(convex_id):
+                    convex_deleted += 1
+            except Exception as e:
+                logger.warning(f"Failed to delete {convex_id} from Convex: {e}")
+
         return {
             "success": True,
             "message": f"Successfully deleted {len(request.document_ids)} documents",
             "nodes_deleted": nodes_deleted,
+            "convex_deleted": convex_deleted,
         }
     except Exception as e:
         logger.exception(f"Failed to delete documents batch: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class WebhookDeleteRequest(BaseModel):
+    """Webhook request for document deletion from Convex."""
+
+    document_id: str = Field(..., description="Convex document ID to delete from graph")
+
+
+@router.post("/webhook/delete")
+async def webhook_delete_document(request: WebhookDeleteRequest):
+    """
+    Webhook endpoint for Convex to notify when a document is deleted.
+
+    This ensures the knowledge graph stays in sync when documents
+    are deleted from the Convex frontend.
+
+    Args:
+        request: Contains the Convex document ID to delete
+
+    Returns:
+        Success status and deletion details
+    """
+    try:
+        success = await neo4j_client.delete_document_by_convex_id(request.document_id)
+        if not success:
+            # Document may not exist in graph yet (never processed) - that's OK
+            logger.info(
+                f"Document {request.document_id} not found in graph (may not have been processed)"
+            )
+            return {
+                "success": True,
+                "message": "Document not found in graph (may not have been processed yet)",
+                "document_id": request.document_id,
+            }
+
+        logger.info(f"Deleted graph data for Convex document: {request.document_id}")
+        return {
+            "success": True,
+            "message": "Document and associated graph data deleted successfully",
+            "document_id": request.document_id,
+        }
+    except Exception as e:
+        logger.exception(f"Failed to delete document via webhook: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class BatchWebhookDeleteRequest(BaseModel):
+    """Webhook request for batch document deletion from Convex."""
+
+    document_ids: list[str] = Field(..., description="List of Convex document IDs to delete")
+
+
+@router.post("/webhook/batch-delete")
+async def webhook_batch_delete_documents(request: BatchWebhookDeleteRequest):
+    """
+    Webhook endpoint for Convex to notify when multiple documents are deleted.
+
+    Args:
+        request: Contains list of Convex document IDs to delete
+
+    Returns:
+        Success status with counts of deleted and not-found documents
+    """
+    try:
+        deleted_count = 0
+        not_found_count = 0
+
+        for doc_id in request.document_ids:
+            success = await neo4j_client.delete_document_by_convex_id(doc_id)
+            if success:
+                deleted_count += 1
+            else:
+                not_found_count += 1
+
+        logger.info(f"Batch webhook delete: {deleted_count} deleted, {not_found_count} not found")
+        return {
+            "success": True,
+            "message": f"Processed {len(request.document_ids)} documents",
+            "deleted_count": deleted_count,
+            "not_found_count": not_found_count,
+        }
+    except Exception as e:
+        logger.exception(f"Failed to batch delete documents via webhook: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
