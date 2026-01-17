@@ -818,6 +818,51 @@ export function useOpenRouterModels() {
   return { popularModels, allModels, fetchAllModels, isLoading, error };
 }
 
+/**
+ * Hook to fetch all FREE OpenRouter models
+ * Queries the /llm/models/free endpoint which returns only models with $0 pricing
+ */
+export function useFreeOpenRouterModels() {
+  const [freeModels, setFreeModels] = useState<OpenRouterModel[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchFreeModels = useCallback(async (apiKey?: string) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const url = apiKey 
+        ? `${API_BASE_URL}/llm/models/free?api_key=${encodeURIComponent(apiKey)}`
+        : `${API_BASE_URL}/llm/models/free`;
+      const response = await fetch(url);
+      if (response.ok) {
+        const data = await response.json();
+        if (data.error) {
+          setError(data.error);
+          setFreeModels([]);
+        } else {
+          setFreeModels(data.models || []);
+        }
+      } else {
+        setError("Failed to fetch free models");
+        setFreeModels([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to fetch free models");
+      setFreeModels([]);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const clearModels = useCallback(() => {
+    setFreeModels([]);
+    setError(null);
+  }, []);
+
+  return { freeModels, fetchFreeModels, clearModels, isLoading, error };
+}
+
 export function useValidateOpenRouterKey() {
   const [isValidating, setIsValidating] = useState<boolean>(false);
   const [validationResult, setValidationResult] = useState<{

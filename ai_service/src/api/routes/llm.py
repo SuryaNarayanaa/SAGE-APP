@@ -137,6 +137,62 @@ async def get_all_models(api_key: Optional[str] = None):
         return {"models": [], "error": str(e)}
 
 
+@router.get("/models/free")
+async def get_free_models(api_key: Optional[str] = None):
+    """
+    Get all FREE OpenRouter models.
+
+    Fetches models from OpenRouter and filters to only include free models
+    (where both prompt and completion pricing are "0").
+    
+    Args:
+        api_key: Optional OpenRouter API key for authentication
+    
+    Returns:
+        List of free models with their details
+    """
+    try:
+        client = OpenRouterClient(api_key=api_key) if api_key else OpenRouterClient()
+
+        if not await client.is_available():
+            return {"models": [], "error": "OpenRouter API not available. Check API key."}
+
+        all_models = await client.list_models()
+
+        # Filter to only free models (pricing.prompt == "0" and pricing.completion == "0")
+        free_models = []
+        for model in all_models:
+            pricing = model.get("pricing", {})
+            prompt_price = pricing.get("prompt", "1")
+            completion_price = pricing.get("completion", "1")
+            
+            # Check if both prices are "0" or 0 (free)
+            is_free = (
+                (str(prompt_price) == "0" or prompt_price == 0) and
+                (str(completion_price) == "0" or completion_price == 0)
+            )
+            
+            if is_free:
+                free_models.append({
+                    "id": model.get("id"),
+                    "name": model.get("name", model.get("id")),
+                    "description": model.get("description"),
+                    "context_length": model.get("context_length"),
+                    "pricing": pricing,
+                    "top_provider": model.get("top_provider"),
+                })
+
+        # Sort by name for easier browsing
+        free_models.sort(key=lambda x: x.get("name", "").lower())
+
+        logger.info(f"Found {len(free_models)} free models from OpenRouter")
+        return {"models": free_models, "count": len(free_models)}
+
+    except Exception as e:
+        logger.error(f"Failed to fetch free OpenRouter models: {e}")
+        return {"models": [], "error": str(e)}
+
+
 @router.post("/validate-key", response_model=ValidateKeyResponse)
 async def validate_openrouter_key(request: ValidateKeyRequest):
     """

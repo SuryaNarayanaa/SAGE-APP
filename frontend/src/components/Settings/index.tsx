@@ -31,6 +31,7 @@ import { useAuth } from "@/providers/AuthProvider"
 import { 
   useLLMStatus, 
   useOpenRouterModels, 
+  useFreeOpenRouterModels,
   useValidateOpenRouterKey,
   useTestGeneration 
 } from "@/hooks/useAPI"
@@ -269,6 +270,7 @@ function ProfileSection({ user, onLogout }: { user: any; onLogout?: () => void }
 function LLMConfigSection({ user }: { user: any }) {
   const { status: llmStatus, isLoading: statusLoading, refresh: refreshStatus } = useLLMStatus()
   const { popularModels } = useOpenRouterModels()
+  const { freeModels, fetchFreeModels, isLoading: freeModelsLoading, error: freeModelsError } = useFreeOpenRouterModels()
   const { validateKey, isValidating, validationResult } = useValidateOpenRouterKey()
   const { testGeneration, isTesting, testResult } = useTestGeneration()
 
@@ -306,9 +308,17 @@ function LLMConfigSection({ user }: { user: any }) {
     }
   }, [userPrefs])
 
+  // Fetch free models when API key is validated successfully
+  React.useEffect(() => {
+    if (validationResult?.valid && apiKey.trim()) {
+      fetchFreeModels(apiKey)
+    }
+  }, [validationResult?.valid, apiKey, fetchFreeModels])
+
   const handleValidateKey = async () => {
     if (!apiKey.trim()) return
     await validateKey(apiKey)
+    // Free models will be fetched automatically via the useEffect above
   }
 
   const handleTestGeneration = async () => {
@@ -505,33 +515,71 @@ function LLMConfigSection({ user }: { user: any }) {
 
           {/* Model Selection */}
           <div className="space-y-2">
-            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-              Preferred Model
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Preferred Model (Free Models Only)
+              </label>
+              {freeModelsLoading && (
+                <span className="text-xs text-muted-foreground flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Loading models...
+                </span>
+              )}
+            </div>
+            
+            {/* Show instruction if no API key validated yet */}
+            {!validationResult?.valid && freeModels.length === 0 && (
+              <p className="text-xs text-muted-foreground bg-sidebar-accent/50 p-3 rounded-lg">
+                Enter and validate your OpenRouter API key above to see all available free models.
+              </p>
+            )}
+
+            {/* Error message */}
+            {freeModelsError && (
+              <p className="text-xs text-destructive bg-destructive/10 p-3 rounded-lg">
+                {freeModelsError}
+              </p>
+            )}
+
+            {/* Model dropdown - show free models if available, otherwise show popular models */}
             <select
               value={selectedModel}
               onChange={(e) => setSelectedModel(e.target.value)}
               className="w-full h-10 px-3 rounded-md border border-border/50 bg-background/50 text-sm"
             >
-              <optgroup label="Free Models">
-                {popularModels
-                  .filter((m) => m.id.includes(":free"))
-                  .map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.name}
-                    </option>
-                  ))}
-              </optgroup>
-              <optgroup label="Premium Models">
-                {popularModels
-                  .filter((m) => !m.id.includes(":free"))
-                  .map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.name}
-                    </option>
-                  ))}
-              </optgroup>
+              {freeModels.length > 0 ? (
+                // Show dynamically fetched free models from OpenRouter
+                <>
+                  <optgroup label={`Free Models (${freeModels.length} available)`}>
+                    {freeModels.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.name}
+                        {model.context_length ? ` (${Math.round(model.context_length / 1000)}K ctx)` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              ) : (
+                // Fallback to popular models if free models not loaded
+                <>
+                  <optgroup label="Popular Free Models">
+                    {popularModels
+                      .filter((m) => m.id.includes(":free"))
+                      .map((model) => (
+                        <option key={model.id} value={model.id}>
+                          {model.name}
+                        </option>
+                      ))}
+                  </optgroup>
+                </>
+              )}
             </select>
+            
+            {freeModels.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {freeModels.length} free models available. All models have $0 pricing for both prompts and completions.
+              </p>
+            )}
           </div>
 
           {/* Test Generation */}
