@@ -49,7 +49,7 @@ class TestGenerationRequest(BaseModel):
     """Request to test generation with a specific key."""
 
     api_key: str = Field(..., description="OpenRouter API key")
-    model: str = Field(default="deepseek/deepseek-r1-0528:free", description="Model to use")
+    model: str = Field(default="nvidia/nemotron-3-nano-30b-a3b:free", description="Model to use")
     prompt: str = Field(default="Say hello in one sentence.", description="Test prompt")
 
 

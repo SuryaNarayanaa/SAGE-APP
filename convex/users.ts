@@ -379,36 +379,64 @@ export const getWorkspaceStats = query({
  */
 export const getUserLLMPreferences = query({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
   },
   handler: async (ctx: any, args: any) => {
-    const prefs = await ctx.db
-      .query("userLLMPreferences")
-      .withIndex("by_user", (q: any) => q.eq("userId", args.userId))
-      .first();
+    // Default preferences to return
+    const defaultPrefs = {
+      userId: args.userId,
+      hasOpenRouterKey: false,
+      openrouterModel: null,
+      preferredProvider: "default" as const,
+      temperature: 0.7,
+      maxTokens: 2048,
+    };
 
-    if (!prefs) {
-      // Return default preferences
-      return {
-        userId: args.userId,
-        hasOpenRouterKey: false,
-        openrouterModel: null,
-        preferredProvider: "default",
-        temperature: 0.7,
-        maxTokens: 2048,
-      };
+    // Validate that we have a userId
+    if (!args.userId || typeof args.userId !== 'string' || args.userId.trim() === '') {
+      return defaultPrefs;
     }
 
-    // Don't return the actual API key, just whether it exists
-    return {
-      userId: prefs.userId,
-      hasOpenRouterKey: !!prefs.openrouterApiKey,
-      openrouterModel: prefs.openrouterModel,
-      preferredProvider: prefs.preferredProvider || "default",
-      temperature: prefs.temperature || 0.7,
-      maxTokens: prefs.maxTokens || 2048,
-      updatedAt: prefs.updatedAt,
-    };
+    // Try to normalize the ID - this will return null if it's not a valid Convex ID
+    let userId;
+    try {
+      userId = ctx.db.normalizeId("users", args.userId);
+    } catch {
+      // normalizeId can throw on malformed IDs
+      return defaultPrefs;
+    }
+    
+    if (!userId) {
+      // If valid ID check fails, return defaults instead of crashing
+      return defaultPrefs;
+    }
+
+    try {
+      const prefs = await ctx.db
+        .query("userLLMPreferences")
+        .withIndex("by_user", (q: any) => q.eq("userId", userId))
+        .first();
+
+      if (!prefs) {
+        // Return default preferences
+        return defaultPrefs;
+      }
+
+      // Don't return the actual API key, just whether it exists
+      return {
+        userId: String(prefs.userId),
+        hasOpenRouterKey: !!prefs.openrouterApiKey,
+        openrouterModel: prefs.openrouterModel || null,
+        preferredProvider: prefs.preferredProvider || "default",
+        temperature: prefs.temperature ?? 0.7,
+        maxTokens: prefs.maxTokens ?? 2048,
+        updatedAt: prefs.updatedAt,
+      };
+    } catch (error) {
+      console.error("Error fetching LLM preferences:", error);
+      // Return defaults on error to prevent UI crash
+      return defaultPrefs;
+    }
   },
 });
 
@@ -417,12 +445,15 @@ export const getUserLLMPreferences = query({
  */
 export const getUserOpenRouterKey = query({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
   },
   handler: async (ctx: any, args: any) => {
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) return null;
+
     const prefs = await ctx.db
       .query("userLLMPreferences")
-      .withIndex("by_user", (q: any) => q.eq("userId", args.userId))
+      .withIndex("by_user", (q: any) => q.eq("userId", userId))
       .first();
 
     if (!prefs || !prefs.openrouterApiKey) {
@@ -441,7 +472,7 @@ export const getUserOpenRouterKey = query({
  */
 export const saveUserLLMPreferences = mutation({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
     openrouterApiKey: v.optional(v.string()),
     openrouterModel: v.optional(v.string()),
     preferredProvider: v.optional(v.union(
@@ -454,7 +485,12 @@ export const saveUserLLMPreferences = mutation({
     maxTokens: v.optional(v.number()),
   },
   handler: async (ctx: any, args: any) => {
-    const { userId, ...updates } = args;
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) {
+      throw new Error("Invalid user ID");
+    }
+
+    const { userId: _, ...updates } = args;
 
     // Check if preferences already exist
     const existing = await ctx.db
@@ -492,12 +528,17 @@ export const saveUserLLMPreferences = mutation({
  */
 export const deleteUserOpenRouterKey = mutation({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
   },
   handler: async (ctx: any, args: any) => {
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) {
+      throw new Error("Invalid user ID");
+    }
+
     const prefs = await ctx.db
       .query("userLLMPreferences")
-      .withIndex("by_user", (q: any) => q.eq("userId", args.userId))
+      .withIndex("by_user", (q: any) => q.eq("userId", userId))
       .first();
 
     if (prefs) {

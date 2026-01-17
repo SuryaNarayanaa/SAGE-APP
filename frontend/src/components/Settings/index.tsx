@@ -37,6 +37,7 @@ import {
 import { useMutation, useQuery } from "convex/react"
 import { api } from "../../../../convex/_generated/api"
 import type { Id } from "../../../../convex/_generated/dataModel"
+import { ErrorBoundary } from "@/components/ui/error-boundary"
 
 interface SettingsProps {
   onLogout?: () => void
@@ -81,7 +82,9 @@ export function Settings({ onLogout }: SettingsProps) {
         )}
 
         {activeSection === "llm" && (
-          <LLMConfigSection userId={userId} convexId={user?.convexId} />
+          <ErrorBoundary>
+            <LLMConfigSection user={user} />
+          </ErrorBoundary>
         )}
 
         {activeSection === "integrations" && (
@@ -263,14 +266,25 @@ function ProfileSection({ user, onLogout }: { user: any; onLogout?: () => void }
 // LLM CONFIGURATION SECTION
 // ============================================================================
 
-function LLMConfigSection({ userId, convexId }: { userId: string | null; convexId?: string | null }) {
+function LLMConfigSection({ user }: { user: any }) {
   const { status: llmStatus, isLoading: statusLoading, refresh: refreshStatus } = useLLMStatus()
   const { popularModels } = useOpenRouterModels()
   const { validateKey, isValidating, validationResult } = useValidateOpenRouterKey()
   const { testGeneration, isTesting, testResult } = useTestGeneration()
 
+  // Safely extract and validate convexId - must be a valid Convex ID format
+  const convexId = React.useMemo(() => {
+    const id = user?.convexId;
+    // Validate it looks like a valid Convex ID (format: table:id)
+    // Convex IDs typically look like: "jd72hs8sjw2k4n3h" or similar
+    if (typeof id === 'string' && id.length > 10 && !id.includes('user_')) {
+      return id as Id<"users">;
+    }
+    return undefined;
+  }, [user?.convexId]);
+
   // Convex queries/mutations for user preferences
-  // Use convexId if available, fallback to userId which will return defaults safely
+  // Only query if we have a valid convexId
   const userPrefs = useQuery(
     api.users.getUserLLMPreferences, 
     convexId ? { userId: convexId } : "skip"
@@ -312,7 +326,7 @@ function LLMConfigSection({ userId, convexId }: { userId: string | null; convexI
     
     try {
       await savePrefs({
-        userId: convexId as any,
+        userId: convexId,
         openrouterApiKey: apiKey || undefined,
         openrouterModel: selectedModel,
         preferredProvider: "openrouter",
@@ -329,7 +343,7 @@ function LLMConfigSection({ userId, convexId }: { userId: string | null; convexI
   const handleDeleteKey = async () => {
     if (!convexId) return
     try {
-      await deleteKey({ userId: convexId as any })
+      await deleteKey({ userId: convexId })
       setSaveMessage({ type: "success", text: "API key deleted" })
     } catch (error) {
       setSaveMessage({ type: "error", text: "Failed to delete API key" })
@@ -582,7 +596,7 @@ function LLMConfigSection({ userId, convexId }: { userId: string | null; convexI
           <Button
             className="gap-2 shadow-lg shadow-primary/20"
             onClick={handleSavePreferences}
-            disabled={isSaving || !userId}
+            disabled={isSaving || !convexId}
           >
             {isSaving ? (
               <Loader2 className="w-4 h-4 animate-spin" />

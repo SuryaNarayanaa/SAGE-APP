@@ -30,6 +30,10 @@ export interface UseSageAgentOptions {
   userId: string;
   documentIds?: string[];
   onError?: (error: Error) => void;
+  /** User's OpenRouter API key for using their own credits */
+  openRouterKey?: string;
+  /** User's preferred model (e.g., "deepseek/deepseek-r1-0528:free") */
+  preferredModel?: string;
 }
 
 export interface RateLimitStatus {
@@ -85,14 +89,27 @@ export function useSageAgent(options: UseSageAgentOptions) {
       // Dynamic import of Convex API (currently unused, for future integration)
       // const { api } = await import("../../../convex/_generated/api");
       
+      // Build request body with optional user OpenRouter preferences
+      const requestBody: Record<string, unknown> = {
+        question: initialMessage,
+        use_web_search: true,
+      };
+      
+      // Add user's OpenRouter API key if provided
+      if (options.openRouterKey) {
+        requestBody.user_openrouter_key = options.openRouterKey;
+      }
+      
+      // Add user's preferred model if provided
+      if (options.preferredModel) {
+        requestBody.user_model = options.preferredModel;
+      }
+      
       // This would need to be called via useAction, but we're showing the pattern
       const response = await fetch("http://localhost:8000/query/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question: initialMessage,
-          use_web_search: true,
-        }),
+        body: JSON.stringify(requestBody),
       });
 
       if (!response.ok) {
@@ -151,16 +168,29 @@ export function useSageAgent(options: UseSageAgentOptions) {
     ]);
 
     try {
+      // Build request body with optional user OpenRouter preferences
+      const requestBody: Record<string, unknown> = {
+        question: message,
+        use_web_search: true,
+        max_contexts: 10,
+        document_ids: documentIds || options.documentIds,
+      };
+      
+      // Add user's OpenRouter API key if provided
+      if (options.openRouterKey) {
+        requestBody.user_openrouter_key = options.openRouterKey;
+      }
+      
+      // Add user's preferred model if provided
+      if (options.preferredModel) {
+        requestBody.user_model = options.preferredModel;
+      }
+
       // Use direct API call as fallback
       const response = await fetch("http://localhost:8000/query/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question: message,
-          use_web_search: true,
-          max_contexts: 10,
-          document_ids: documentIds || options.documentIds,
-        }),
+        body: JSON.stringify(requestBody),
       });
 
       if (!response.ok) {

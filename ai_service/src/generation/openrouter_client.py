@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 # Popular OpenRouter models with their identifiers
 OPENROUTER_MODELS = {
     # Free models
+    "nvidia/nemotron-3-nano-30b-a3b:free": "Nvidia Nemotron 3 Nano (Free)",
     "deepseek/deepseek-r1-0528:free": "DeepSeek R1 (Free)",
     "google/gemma-3-1b-it:free": "Gemma 3 1B (Free)",
     "meta-llama/llama-3.2-3b-instruct:free": "Llama 3.2 3B (Free)",

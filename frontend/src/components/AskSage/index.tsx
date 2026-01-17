@@ -32,6 +32,8 @@ import { useSageAgent, useRateLimits } from "@/hooks/useConvexAgent"
 import { useFileUpload } from "@/hooks/useAPI"
 import { CitationModal, type CitationData } from "./CitationModal"
 import { useNavigate } from "react-router-dom"
+import { useQuery } from "convex/react"
+import { api } from "../../../../convex/_generated/api"
 
 /**
  * ASK SAGE COMPONENT - Connected to AI Service with Agent Support
@@ -97,10 +99,26 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
   
-  const { userId, isAuthenticated } = useAuth()
+  const { user, userId, isAuthenticated } = useAuth()
   const { uploadFile } = useFileUpload()
   
-  // Use the SAGE agent hook for conversation management
+  // Get user's Convex ID for fetching OpenRouter preferences
+  const convexId = React.useMemo(() => {
+    const id = user?.convexId;
+    // Validate it looks like a valid Convex ID
+    if (typeof id === 'string' && id.length > 10 && !id.includes('user_')) {
+      return id;
+    }
+    return undefined;
+  }, [user?.convexId]);
+
+  // Fetch user's OpenRouter API key from Convex
+  const userOpenRouterPrefs = useQuery(
+    api.users.getUserOpenRouterKey,
+    convexId ? { userId: convexId } : "skip"
+  )
+  
+  // Use the SAGE agent hook for conversation management with user's OpenRouter key
   const {
     messages: agentMessages,
     isLoading,
@@ -111,6 +129,9 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
     userId: userId || "anonymous",
     documentIds: selectedDocIds,
     onError: (error) => console.error("Agent error:", error),
+    // Pass user's OpenRouter preferences if available
+    openRouterKey: userOpenRouterPrefs?.apiKey,
+    preferredModel: userOpenRouterPrefs?.model,
   })
 
   // Check rate limits
