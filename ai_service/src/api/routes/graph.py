@@ -93,6 +93,8 @@ async def get_document_graph(
                     "file_type": document.file_type,
                     "chunk_count": document.chunk_count,
                     "entity_count": document.entity_count,
+                    "title": document.title,
+                    "author": document.author,
                 },
             )
         )
@@ -126,6 +128,9 @@ async def get_document_graph(
                             metadata={
                                 "page": chunk.get("page_number"),
                                 "content": chunk.get("content", ""),
+                                "chunk_index": chunk.get("chunk_index"),
+                                "char_count": chunk.get("char_count"),
+                                "word_count": chunk.get("word_count"),
                             },
                         )
                     )
@@ -152,7 +157,11 @@ async def get_document_graph(
                                         color=ENTITY_COLORS.get(
                                             entity_type, ENTITY_COLORS[EntityType.OTHER]
                                         ),
-                                        metadata={"description": entity.get("description")},
+                                        metadata={
+                                            "description": entity.get("description"),
+                                            "aliases": entity.get("aliases"),
+                                            "confidence": entity.get("confidence"),
+                                        },
                                     )
                                 )
 
@@ -247,6 +256,11 @@ async def get_entity_graph(
                             type=start.get("entity_type", "OTHER"),
                             size=1.5,
                             color=ENTITY_COLORS.get(entity_type, ENTITY_COLORS[EntityType.OTHER]),
+                            metadata={
+                                "description": start.get("description"),
+                                "aliases": start.get("aliases"),
+                                "confidence": start.get("confidence"),
+                            },
                         )
                     )
 
@@ -265,6 +279,11 @@ async def get_entity_graph(
                                 color=ENTITY_COLORS.get(
                                     entity_type, ENTITY_COLORS[EntityType.OTHER]
                                 ),
+                                metadata={
+                                    "description": related.get("description"),
+                                    "aliases": related.get("aliases"),
+                                    "confidence": related.get("confidence"),
+                                },
                             )
                         )
                     else:  # Chunk
@@ -278,6 +297,9 @@ async def get_entity_graph(
                                 metadata={
                                     "content": related.get("content", ""),
                                     "page": related.get("page_number"),
+                                    "chunk_index": related.get("chunk_index"),
+                                    "char_count": related.get("char_count"),
+                                    "word_count": related.get("word_count"),
                                 },
                             )
                         )
@@ -365,7 +387,12 @@ async def search_graph(
                             type=entity.get("entity_type", "OTHER"),
                             size=0.5 + score,  # Size based on relevance
                             color=ENTITY_COLORS.get(entity_type, ENTITY_COLORS[EntityType.OTHER]),
-                            metadata={"score": score},
+                            metadata={
+                                "score": score,
+                                "description": entity.get("description"),
+                                "aliases": entity.get("aliases"),
+                                "confidence": entity.get("confidence"),
+                            },
                         )
                     )
 
@@ -386,6 +413,11 @@ async def search_graph(
                                 color=ENTITY_COLORS.get(
                                     related_type, ENTITY_COLORS[EntityType.OTHER]
                                 ),
+                                metadata={
+                                    "description": related.get("description"),
+                                    "aliases": related.get("aliases"),
+                                    "confidence": related.get("confidence"),
+                                },
                             )
                         )
 
@@ -522,6 +554,8 @@ async def get_full_graph(
                             ),
                             metadata={
                                 "description": node.get("description"),
+                                "aliases": node.get("aliases"),
+                                "confidence": node.get("confidence"),
                             },
                         )
                     )
@@ -535,6 +569,10 @@ async def get_full_graph(
                             color=ENTITY_COLORS[EntityType.DOCUMENT],
                             metadata={
                                 "file_type": node.get("file_type"),
+                                "title": node.get("title"),
+                                "author": node.get("author"),
+                                "chunk_count": node.get("chunk_count"),
+                                "entity_count": node.get("entity_count"),
                             },
                         )
                     )
@@ -549,6 +587,9 @@ async def get_full_graph(
                             metadata={
                                 "page": node.get("page_number"),
                                 "content": node.get("content", ""),
+                                "chunk_index": node.get("chunk_index"),
+                                "char_count": node.get("char_count"),
+                                "word_count": node.get("word_count"),
                             },
                         )
                     )

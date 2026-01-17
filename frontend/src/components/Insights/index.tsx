@@ -1,5 +1,10 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense, Component, type ErrorInfo, type ReactNode } from "react"
 import ForceGraph2D from "react-force-graph-2d"
+
+// Defensive hack for Three.js WebGPU crash
+if (typeof window !== 'undefined' && !('GPUShaderStage' in window)) {
+  (window as any).GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+}
 import { 
   Network, 
   ZoomIn, 
@@ -13,8 +18,31 @@ import {
   AlertCircle,
   Loader2,
   X,
-  MousePointer2
+  MousePointer2,
+  Layers
 } from "lucide-react"
+
+// Error Boundary for 3D Graph
+class GraphErrorBoundary extends Component<{ children: ReactNode, onFallback: () => void }, { hasError: boolean }> {
+  constructor(props: any) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(_: Error) {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error("3D Graph Error:", error, errorInfo);
+    this.props.onFallback();
+  }
+
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -25,6 +53,9 @@ import {
   useGraphSearch,
   type GraphNode
 } from "@/hooks/useAPI"
+
+// Lazy load 3D component to avoid build errors if library is missing
+const Insights3D = lazy(() => import("./Insights3D").then(m => ({ default: m.Insights3D })));
 
 // Entity type colors matching backend - Updated for better visibility
 const ENTITY_COLORS: Record<string, string> = {
@@ -83,6 +114,16 @@ export function Insights() {
   const [selectedNode, setSelectedNode] = useState<ForceGraphNode | null>(null)
   const [hoverNode, setHoverNode] = useState<ForceGraphNode | null>(null)
   const [forceGraphData, setForceGraphData] = useState<ForceGraphData | null>(null)
+  const [viewMode, setViewMode] = useState<"2D" | "3D">("2D")
+
+  const is3DSupported = useMemo(() => {
+    try {
+      const canvas = document.createElement('canvas');
+      return !!(window.WebGLRenderingContext && (canvas.getContext('webgl') || canvas.getContext('experimental-webgl')));
+    } catch (e) {
+      return false;
+    }
+  }, []);
 
   // Fetch graph data
   const { stats, isLoading: statsLoading, refresh: refreshStats } = useGraphStats()
@@ -204,11 +245,11 @@ export function Insights() {
   // Node click handler
   const handleNodeClick = useCallback((node: ForceGraphNode) => {
     setSelectedNode(node)
-    if (graphRef.current) {
+    if (graphRef.current && viewMode === "2D") {
       graphRef.current.centerAt(node.x, node.y, 500)
       graphRef.current.zoom(4, 500)
     }
-  }, [])
+  }, [viewMode])
 
   // Calculate entity counts
   const entityCounts = forceGraphData?.nodes.reduce((acc, node) => {
@@ -256,6 +297,25 @@ export function Insights() {
         </div>
 
         <div className="flex gap-2">
+          <div className="flex items-center bg-muted/50 rounded-lg p-1 mr-2">
+            <Button 
+              variant={viewMode === "2D" ? "secondary" : "ghost"} 
+              size="sm" 
+              className="h-7 text-xs px-3"
+              onClick={() => setViewMode("2D")}
+            >
+              2D
+            </Button>
+            <Button 
+              variant={viewMode === "3D" ? "secondary" : "ghost"} 
+              size="sm" 
+              className="h-7 text-xs px-3"
+              disabled={!is3DSupported}
+              onClick={() => setViewMode("3D")}
+            >
+              3D
+            </Button>
+          </div>
           <Button variant="outline" size="sm" className="h-8 gap-2" onClick={handleRefresh}>
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Refresh</span>
@@ -271,143 +331,158 @@ export function Insights() {
         {/* Main Graph View */}
         <Card className="lg:col-span-3 border-none bg-black/5 dark:bg-black/20 shadow-inner overflow-hidden relative flex flex-col">
           <div ref={containerRef} className="flex-1 w-full h-full">
-            {hasData ? (
-              <ForceGraph2D
-                ref={graphRef}
-                graphData={forceGraphData}
-                width={dimensions.width}
-                height={dimensions.height}
-                nodeLabel={() => ""}
-                nodeRelSize={6}
-                
-                // Styling
-                backgroundColor="transparent"
-                linkColor={() => "rgba(100, 116, 139, 0.4)"} // Higher contrast links
-                linkWidth={(link: any) => highlightedNodes.has(link.source.id) && highlightedNodes.has(link.target.id) ? 2 : 1}
-                linkDirectionalParticles={2}
-                linkDirectionalParticleWidth={3}
-                linkDirectionalParticleColor={() => "#60A5FA"}
-                
-                // Custom Node Rendering
-                nodeCanvasObject={(node: any, ctx, globalScale) => {
-                  const isHover = node === hoverNode;
-                  const isSelected = node === selectedNode;
-                  const isNeighbor = highlightedNodes.has(node.id);
-                  const shouldHighlight = isHover || isSelected || (hoverNode && isNeighbor);
-                  const shouldDim = hoverNode && !shouldHighlight;
-
-                  const label = node.label;
-                  const fontSize = 12/globalScale;
-                  const radius = node.val ? node.val : 4;
-                  const color = ENTITY_COLORS[node.type] || ENTITY_COLORS.OTHER;
+            {viewMode === "2D" ? (
+              hasData ? (
+                <ForceGraph2D
+                  ref={graphRef}
+                  graphData={forceGraphData}
+                  width={dimensions.width}
+                  height={dimensions.height}
+                  nodeLabel={() => ""}
+                  nodeRelSize={6}
                   
-                  // Glow effect for highlighted nodes
-                  if (shouldHighlight) {
-                    ctx.shadowColor = color;
-                    ctx.shadowBlur = 15;
-                  } else {
-                    ctx.shadowBlur = 0;
-                  }
+                  // Styling
+                  backgroundColor="transparent"
+                  linkColor={() => "rgba(100, 116, 139, 0.4)"} // Higher contrast links
+                  linkWidth={(link: any) => highlightedNodes.has(link.source.id) && highlightedNodes.has(link.target.id) ? 2 : 1}
+                  linkDirectionalParticles={2}
+                  linkDirectionalParticleWidth={3}
+                  linkDirectionalParticleColor={() => "#60A5FA"}
                   
-                  // Draw Node Circle
-                  ctx.beginPath();
-                  ctx.arc(node.x, node.y, radius, 0, 2 * Math.PI, false);
-                  ctx.fillStyle = shouldDim ? '#1e293b' : color; // Slate-800 for dimmed
-                  ctx.fill();
-                  
-                  // Reset shadow
-                  ctx.shadowBlur = 0;
-                  
-                  // Draw Border (White ring)
-                  ctx.strokeStyle = shouldHighlight ? '#fff' : 'rgba(255,255,255,0.4)';
-                  ctx.lineWidth = (shouldHighlight ? 2 : 1) / globalScale;
-                  ctx.stroke();
+                  // Custom Node Rendering
+                  nodeCanvasObject={(node: any, ctx, globalScale) => {
+                    const isHover = node === hoverNode;
+                    const isSelected = node === selectedNode;
+                    const isNeighbor = highlightedNodes.has(node.id);
+                    const shouldHighlight = isHover || isSelected || (hoverNode && isNeighbor);
+                    const shouldDim = hoverNode && !shouldHighlight;
 
-                  // Selected indicator (extra ring)
-                  if (isSelected) {
-                    ctx.beginPath();
-                    ctx.arc(node.x, node.y, radius * 1.5, 0, 2 * Math.PI, false);
-                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
-                    ctx.lineWidth = 1 / globalScale;
-                    ctx.stroke();
-                  }
-
-                  // Label Rendering
-                  const isImportant = (node.val || 0) > 4;
-                  const showLabel = shouldHighlight || globalScale > 2.5 || (isImportant && globalScale > 1.2);
-
-                  if (showLabel) { 
-                    ctx.font = `${shouldHighlight ? '600' : '500'} ${fontSize}px Inter, system-ui, sans-serif`;
-                    const textWidth = ctx.measureText(label).width;
-                    const bckgDimensions = [textWidth, fontSize].map(n => n + fontSize * 0.8); // More padding
-
-                    const labelX = node.x;
-                    const labelY = node.y + radius + fontSize/2 + 2;
+                    const label = node.label;
+                    const fontSize = 12/globalScale;
+                    const radius = node.val ? node.val : 4;
+                    const color = ENTITY_COLORS[node.type] || ENTITY_COLORS.OTHER;
                     
-                    // Draw Rounded Rectangle (Pill shape)
-                    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'; // Slate-900 with opacity
-                    const x = labelX - bckgDimensions[0] / 2;
-                    const y = labelY - bckgDimensions[1] / 2;
-                    const w = bckgDimensions[0];
-                    const h = bckgDimensions[1];
-                    const r = 4; // Border radius
-
+                    // Glow effect for highlighted nodes
+                    if (shouldHighlight) {
+                      ctx.shadowColor = color;
+                      ctx.shadowBlur = 15;
+                    } else {
+                      ctx.shadowBlur = 0;
+                    }
+                    
+                    // Draw Node Circle
                     ctx.beginPath();
-                    ctx.moveTo(x + r, y);
-                    ctx.lineTo(x + w - r, y);
-                    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-                    ctx.lineTo(x + w, y + h - r);
-                    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-                    ctx.lineTo(x + r, y + h);
-                    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-                    ctx.lineTo(x, y + r);
-                    ctx.quadraticCurveTo(x, y, x + r, y);
-                    ctx.closePath();
+                    ctx.arc(node.x, node.y, radius, 0, 2 * Math.PI, false);
+                    ctx.fillStyle = shouldDim ? '#1e293b' : color; // Slate-800 for dimmed
                     ctx.fill();
                     
-                    // Draw Text
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillStyle = '#fff';
-                    ctx.fillText(label, labelX, labelY);
-                  }
-                }}
-                
-                // Interaction
-                onNodeClick={handleNodeClick}
-                onNodeHover={(node: any) => {
-                  setHoverNode(node || null);
-                  containerRef.current!.style.cursor = node ? 'pointer' : 'default';
-                }}
-                cooldownTicks={100}
-                onEngineStop={() => graphRef.current?.zoomToFit(400, 50)}
-                d3Force={(d3: any) => {
-                  if (graphRef.current) {
-                    graphRef.current.d3Force('charge').strength(-300); // Stronger repulsion to reduce overlap
-                    graphRef.current.d3Force('link').distance(70);     // Longer links
-                  }
-                }}
-              />
+                    // Reset shadow
+                    ctx.shadowBlur = 0;
+                    
+                    // Draw Border (White ring)
+                    ctx.strokeStyle = shouldHighlight ? '#fff' : 'rgba(255,255,255,0.4)';
+                    ctx.lineWidth = (shouldHighlight ? 2 : 1) / globalScale;
+                    ctx.stroke();
+
+                    // Selected indicator (extra ring)
+                    if (isSelected) {
+                      ctx.beginPath();
+                      ctx.arc(node.x, node.y, radius * 1.5, 0, 2 * Math.PI, false);
+                      ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+                      ctx.lineWidth = 1 / globalScale;
+                      ctx.stroke();
+                    }
+
+                    // Label Rendering
+                    const isImportant = (node.val || 0) > 4;
+                    const showLabel = shouldHighlight || globalScale > 2.5 || (isImportant && globalScale > 1.2);
+
+                    if (showLabel) { 
+                      ctx.font = `${shouldHighlight ? '600' : '500'} ${fontSize}px Inter, system-ui, sans-serif`;
+                      const textWidth = ctx.measureText(label).width;
+                      const bckgDimensions = [textWidth, fontSize].map(n => n + fontSize * 0.8); // More padding
+
+                      const labelX = node.x;
+                      const labelY = node.y + radius + fontSize/2 + 2;
+                      
+                      // Draw Rounded Rectangle (Pill shape)
+                      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'; // Slate-900 with opacity
+                      const x = labelX - bckgDimensions[0] / 2;
+                      const y = labelY - bckgDimensions[1] / 2;
+                      const w = bckgDimensions[0];
+                      const h = bckgDimensions[1];
+                      const r = 4; // Border radius
+
+                      ctx.beginPath();
+                      ctx.moveTo(x + r, y);
+                      ctx.lineTo(x + w - r, y);
+                      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+                      ctx.lineTo(x + w, y + h - r);
+                      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+                      ctx.lineTo(x + r, y + h);
+                      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+                      ctx.lineTo(x, y + r);
+                      ctx.quadraticCurveTo(x, y, x + r, y);
+                      ctx.closePath();
+                      ctx.fill();
+                      
+                      // Draw Text
+                      ctx.textAlign = 'center';
+                      ctx.textBaseline = 'middle';
+                      ctx.fillStyle = '#fff';
+                      ctx.fillText(label, labelX, labelY);
+                    }
+                  }}
+                  
+                  // Interaction
+                  onNodeClick={handleNodeClick}
+                  onNodeHover={(node: any) => {
+                    setHoverNode(node || null);
+                    containerRef.current!.style.cursor = node ? 'pointer' : 'default';
+                  }}
+                  cooldownTicks={100}
+                  onEngineStop={() => graphRef.current?.zoomToFit(400, 50)}
+                  d3Force={(d3: any) => {
+                    if (graphRef.current) {
+                      graphRef.current.d3Force('charge').strength(-300); // Stronger repulsion to reduce overlap
+                      graphRef.current.d3Force('link').distance(70);     // Longer links
+                    }
+                  }}
+                />
+              ) : (
+                <div className="absolute inset-0 flex items-center justify-center flex-col gap-4 text-muted-foreground/50">
+                  <Network className="w-24 h-24" />
+                  <p>No graph data to visualize</p>
+                </div>
+              )
             ) : (
-              <div className="absolute inset-0 flex items-center justify-center flex-col gap-4 text-muted-foreground/50">
-                <Network className="w-24 h-24" />
-                <p>No graph data to visualize</p>
-              </div>
+              <Suspense fallback={
+                <div className="absolute inset-0 flex items-center justify-center flex-col gap-4">
+                  <Loader2 className="w-8 h-8 animate-spin text-primary" />
+                  <p className="text-sm text-muted-foreground">Initializing 3D Space...</p>
+                </div>
+              }>
+                <GraphErrorBoundary onFallback={() => setViewMode("2D")}>
+                  <Insights3D />
+                </GraphErrorBoundary>
+              </Suspense>
             )}
           </div>
 
           {/* Graph Controls Overlay */}
-          <div className="absolute bottom-4 right-4 flex flex-col gap-2">
-             <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleZoomIn}>
-                <ZoomIn className="w-4 h-4" />
-             </Button>
-             <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleZoomOut}>
-                <ZoomOut className="w-4 h-4" />
-             </Button>
-             <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleFitView}>
-                <Maximize2 className="w-4 h-4" />
-             </Button>
-          </div>
+          {viewMode === "2D" && (
+            <div className="absolute bottom-4 right-4 flex flex-col gap-2">
+               <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleZoomIn}>
+                  <ZoomIn className="w-4 h-4" />
+               </Button>
+               <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleZoomOut}>
+                  <ZoomOut className="w-4 h-4" />
+               </Button>
+               <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleFitView}>
+                  <Maximize2 className="w-4 h-4" />
+               </Button>
+            </div>
+          )}
 
           {/* Legend Overlay */}
           <div className="absolute bottom-4 left-4 bg-background/90 backdrop-blur px-3 py-2 rounded-lg border shadow-sm text-xs space-y-1.5 max-w-[200px]">
@@ -420,6 +495,7 @@ export function Insights() {
              ))}
           </div>
         </Card>
+
 
         {/* Sidebar */}
         <div className="flex flex-col gap-4 min-h-0 overflow-y-auto pr-1">
@@ -442,6 +518,15 @@ export function Insights() {
                   </Badge>
                 </div>
                 
+                {selectedNode.metadata?.description && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">Description</div>
+                    <div className="text-xs bg-background/50 p-3 rounded-lg border border-border/50 leading-relaxed italic text-muted-foreground">
+                      {selectedNode.metadata.description}
+                    </div>
+                  </div>
+                )}
+
                 {selectedNode.metadata?.content && (
                   <div className="space-y-2">
                     <div className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">Content Preview</div>
@@ -456,11 +541,13 @@ export function Insights() {
                     <div className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">Properties</div>
                     <div className="grid gap-2 text-xs bg-background/50 p-3 rounded-lg border border-border/50">
                       {Object.entries(selectedNode.metadata)
-                        .filter(([key]) => key !== "content" && key !== "preview")
+                        .filter(([key, val]) => key !== "content" && key !== "preview" && key !== "description" && val !== null && val !== undefined && val !== "")
                         .map(([key, value]) => (
                         <div key={key} className="grid grid-cols-[1fr,2fr] gap-2">
-                          <span className="font-medium text-muted-foreground truncate" title={key}>{key}:</span>
-                          <span className="break-words">{String(value)}</span>
+                          <span className="font-medium text-muted-foreground truncate capitalize" title={key}>{key.replace('_', ' ')}:</span>
+                          <span className="break-words">
+                            {Array.isArray(value) ? value.join(", ") : String(value)}
+                          </span>
                         </div>
                       ))}
                     </div>
