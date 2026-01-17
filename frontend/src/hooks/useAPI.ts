@@ -1,5 +1,5 @@
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
 const API_BASE_URL = "http://localhost:8000";
 
@@ -26,7 +26,7 @@ export interface WorkspaceStats {
   };
 }
 
-export function useWorkspaceStats() {
+export function useWorkspaceStats(userId?: string) {
   const [stats, setStats] = useState<WorkspaceStats | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -35,7 +35,10 @@ export function useWorkspaceStats() {
     setIsLoading(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/workspace/stats`);
+      const url = userId 
+        ? `${API_BASE_URL}/workspace/stats?user_id=${userId}`
+        : `${API_BASE_URL}/workspace/stats`;
+      const response = await fetch(url);
       if (response.ok) {
         const data = await response.json();
         setStats(data);
@@ -47,7 +50,7 @@ export function useWorkspaceStats() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     refresh();
@@ -206,36 +209,64 @@ export function useAskSage() {
 
 export function useUserDocuments(userId: string | undefined) {
   const [documents, setDocuments] = useState<any[] | undefined>(undefined);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [refreshCount, setRefreshCount] = useState(0);
+  
+  // Use a ref to always have the latest value in the effect without dependencies
+  const documentsRef = useRef<any[] | undefined>(undefined);
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
 
   const refresh = useCallback(() => {
     setRefreshCount(prev => prev + 1);
   }, []);
 
   useEffect(() => {
+    let isMounted = true;
+
     async function fetchDocuments() {
+      // If we already have documents, don't show skeleton again, just update in background
+      if (documentsRef.current === undefined) {
+        setIsLoading(true);
+      }
+      
       try {
         const url = userId 
           ? `${API_BASE_URL}/ingest/documents?user_id=${userId}`
           : `${API_BASE_URL}/ingest/documents`;
+        
         const response = await fetch(url);
         if (response.ok) {
           const data = await response.json();
-          setDocuments(data);
+          if (isMounted) {
+            setDocuments(data);
+            setError(null);
+          }
         } else {
-          console.error("Failed to fetch documents");
-          setDocuments([]);
+          const text = await response.text();
+          console.error("Failed to fetch documents:", text);
+          // Don't clear existing documents on refresh failure
+          if (isMounted) {
+            setError("Failed to fetch documents");
+          }
         }
       } catch (error) {
         console.error("Error fetching documents:", error);
-        setDocuments([]);
+        if (isMounted) {
+          setError(error instanceof Error ? error.message : "Connection error");
+        }
+      } finally {
+        if (isMounted) setIsLoading(false);
       }
     }
 
     fetchDocuments();
+    return () => { isMounted = false; };
   }, [userId, refreshCount]);
 
-  return { documents, refresh };
+  return { documents, isLoading, error, refresh };
 }
 
 export function useFileUpload() {
@@ -313,8 +344,9 @@ export function useDocumentProcessing() {
       if (response.ok) {
         return { success: true };
       } else {
-        // If endpoint doesn't exist yet, return success anyway for UI
-        return { success: true };
+        const text = await response.text();
+        setError(text || "Delete failed");
+        return { success: false };
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Delete failed");
@@ -324,7 +356,31 @@ export function useDocumentProcessing() {
     }
   };
 
-  return { processDocument, deleteDocument, isProcessing, error };
+  const deleteDocumentsBatch = async (documentIds: string[]) => {
+    setIsProcessing(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/ingest/documents/batch-delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document_ids: documentIds }),
+      });
+      if (response.ok) {
+        return { success: true };
+      } else {
+        const text = await response.text();
+        setError(text || "Batch delete failed");
+        return { success: false };
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Batch delete failed");
+      return { success: false };
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  return { processDocument, deleteDocument, deleteDocumentsBatch, isProcessing, error };
 }
 
 export function useDocument(documentId: string | undefined) {

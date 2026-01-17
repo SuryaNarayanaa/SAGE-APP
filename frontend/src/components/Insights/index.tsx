@@ -174,6 +174,25 @@ export function Insights() {
     refreshGraph()
   }
 
+  // Share graph
+  const handleShare = () => {
+    const url = window.location.href;
+    navigator.clipboard.writeText(url);
+    alert("Link copied to clipboard!");
+  }
+
+  // Export graph data
+  const handleExport = () => {
+    if (!forceGraphData) return;
+    const dataStr = JSON.stringify(forceGraphData, null, 2);
+    const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(dataStr);
+    const exportFileDefaultName = 'sage-knowledge-graph.json';
+    const linkElement = document.createElement('a');
+    linkElement.setAttribute('href', dataUri);
+    linkElement.setAttribute('download', exportFileDefaultName);
+    linkElement.click();
+  }
+
   // Node click handler
   const handleNodeClick = useCallback((node: ForceGraphNode) => {
     setSelectedNode(node)
@@ -208,11 +227,11 @@ export function Insights() {
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button variant="outline" size="sm" className="gap-2">
+          <Button variant="outline" size="sm" className="gap-2" onClick={handleShare}>
             <Share2 className="w-4 h-4" />
             Share
           </Button>
-          <Button size="sm" className="gap-2">
+          <Button size="sm" className="gap-2" onClick={handleExport}>
             <Box className="w-4 h-4" />
             Export
           </Button>

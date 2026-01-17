@@ -328,7 +328,7 @@ async def search_graph(
             type_filter = f"AND e.entity_type IN [{type_list}]"
 
         search_query = f"""
-        CALL db.index.fulltext.queryNodes('entity_search', $query)
+        CALL db.index.fulltext.queryNodes('entity_search', $search_term)
         YIELD node as e, score
         WHERE score > 0.5 {type_filter}
         WITH e, score
@@ -343,7 +343,7 @@ async def search_graph(
         seen_nodes = set()
 
         async with neo4j_client.session() as session:
-            result = await session.run(search_query, query=query, limit=max_nodes)
+            result = await session.run(search_query, search_term=query, limit=max_nodes)
 
             async for record in result:
                 entity = record["e"]

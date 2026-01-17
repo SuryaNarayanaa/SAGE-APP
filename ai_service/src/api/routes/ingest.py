@@ -57,6 +57,12 @@ class SupportedTypesResponse(BaseModel):
     types: dict
 
 
+class BatchDeleteRequest(BaseModel):
+    """Request to delete multiple documents."""
+
+    document_ids: list[str] = Field(..., description="List of document IDs to delete")
+
+
 @router.post("/process", response_model=ProcessResponse)
 async def process_document(request: ProcessRequest, background_tasks: BackgroundTasks):
     """
@@ -324,6 +330,37 @@ async def get_documents(user_id: Optional[str] = None, limit: int = 50):
         ]
     except Exception as e:
         logger.exception(f"Failed to fetch documents: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/document/{document_id}")
+async def delete_document(document_id: str):
+    """Delete a document and all its associated data."""
+    try:
+        success = await neo4j_client.delete_document(document_id)
+        if not success:
+            raise HTTPException(status_code=404, detail="Document not found")
+
+        return {"success": True, "message": "Document deleted successfully"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Failed to delete document: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/documents/batch-delete")
+async def delete_documents_batch(request: BatchDeleteRequest):
+    """Delete multiple documents and their associated data."""
+    try:
+        nodes_deleted = await neo4j_client.delete_documents_batch(request.document_ids)
+        return {
+            "success": True,
+            "message": f"Successfully deleted {len(request.document_ids)} documents",
+            "nodes_deleted": nodes_deleted,
+        }
+    except Exception as e:
+        logger.exception(f"Failed to delete documents batch: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

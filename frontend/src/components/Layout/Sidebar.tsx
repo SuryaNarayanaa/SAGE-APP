@@ -23,36 +23,40 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useAuth } from "@/providers/AuthProvider"
+import { useNavigate, useLocation } from "react-router-dom"
 
 interface SidebarProps {
   className?: string
   collapsed?: boolean
   onToggle?: () => void
-  activeTab?: string
-  onTabChange?: (tab: string) => void
 }
 
 export function Sidebar({ 
   className, 
   collapsed = false, 
-  onToggle,
-  activeTab = "dashboard",
-  onTabChange 
+  onToggle
 }: SidebarProps) {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
   
   const navItems = [
-    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { id: "documents", label: "Knowledge Base", icon: Layers },
-    { id: "query", label: "Neural Query", icon: Zap },
-    { id: "graph", label: "Graph Cortex", icon: Box },
-    { id: "search", label: "Global Search", icon: Search },
+    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, path: "/" },
+    { id: "documents", label: "Knowledge Base", icon: Layers, path: "/documents" },
+    { id: "query", label: "Neural Query", icon: Zap, path: "/ask" },
+    { id: "graph", label: "Graph Cortex", icon: Box, path: "/insights" },
+    { id: "search", label: "Global Search", icon: Search, path: "/search" },
   ]
 
   const secondaryItems = [
-    { id: "settings", label: "System Config", icon: Settings },
-    { id: "help", label: "Documentation", icon: HelpCircle },
+    { id: "settings", label: "System Config", icon: Settings, path: "/settings" },
+    { id: "help", label: "Documentation", icon: HelpCircle, path: "/help" },
   ]
+
+  const isActive = (path: string) => {
+    if (path === "/") return location.pathname === "/"
+    return location.pathname.startsWith(path)
+  }
 
   return (
     <aside 
@@ -71,7 +75,7 @@ export function Sidebar({
           "flex items-center gap-4 transition-all duration-300",
           collapsed ? "justify-center w-full" : ""
         )}>
-          <div className="relative group cursor-pointer">
+          <div className="relative group cursor-pointer" onClick={() => navigate("/")}>
             <div className="absolute -inset-2 bg-primary/20 rounded-full blur-md opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
             <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-gradient-to-br from-primary/10 to-primary/5 border border-primary/20 text-primary shadow-[0_0_15px_rgba(var(--primary),0.1)] relative z-10">
               <SageLogo className="w-6 h-6" />
@@ -79,9 +83,9 @@ export function Sidebar({
           </div>
           
           <div className={cn(
-            "flex flex-col transition-all duration-300 overflow-hidden",
+            "flex flex-col transition-all duration-300 overflow-hidden cursor-pointer",
             collapsed ? "w-0 opacity-0 absolute" : "w-auto opacity-100"
-          )}>
+          )} onClick={() => navigate("/")}>
             <span className="text-lg font-bold tracking-tight leading-none font-sans">SAGE</span>
             <span className="text-[10px] text-muted-foreground font-mono uppercase tracking-widest mt-1">Enterprise AI</span>
           </div>
@@ -100,22 +104,22 @@ export function Sidebar({
           {navItems.map((item, i) => (
             <button
               key={item.id}
-              onClick={() => onTabChange?.(item.id)}
+              onClick={() => navigate(item.path)}
               className={cn(
                 "flex items-center w-full gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all group relative overflow-hidden",
-                activeTab === item.id 
+                isActive(item.path) 
                   ? "text-primary bg-primary/5" 
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
               )}
               style={{ animationDelay: `${i * 50}ms` }}
             >
-              {activeTab === item.id && (
+              {isActive(item.path) && (
                 <div className="absolute left-0 top-0 bottom-0 w-[2px] bg-primary shadow-[0_0_10px_var(--primary)]" />
               )}
               
               <item.icon className={cn(
                 "w-5 h-5 shrink-0 transition-all duration-300",
-                activeTab === item.id ? "text-primary drop-shadow-[0_0_5px_rgba(var(--primary),0.5)]" : "text-muted-foreground group-hover:text-foreground"
+                isActive(item.path) ? "text-primary drop-shadow-[0_0_5px_rgba(var(--primary),0.5)]" : "text-muted-foreground group-hover:text-foreground"
               )} />
               
               <span className={cn(
@@ -138,10 +142,18 @@ export function Sidebar({
           {secondaryItems.map((item) => (
             <button
               key={item.id}
-              onClick={() => onTabChange?.(item.id)}
-              className="flex items-center w-full gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-all group"
+              onClick={() => navigate(item.path)}
+              className={cn(
+                "flex items-center w-full gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all group",
+                isActive(item.path)
+                  ? "text-primary bg-primary/5"
+                  : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
+              )}
             >
-              <item.icon className="w-5 h-5 shrink-0 group-hover:rotate-12 transition-transform duration-300" />
+              <item.icon className={cn(
+                "w-5 h-5 shrink-0 group-hover:rotate-12 transition-all duration-300",
+                isActive(item.path) ? "text-primary" : "text-muted-foreground"
+              )} />
               <span className={cn(
                 "truncate transition-all duration-300",
                 collapsed ? "opacity-0 w-0 translate-x-4" : "opacity-100 translate-x-0"
@@ -183,7 +195,7 @@ export function Sidebar({
             <DropdownMenuItem className="focus:bg-primary/10 focus:text-primary cursor-pointer">Profile Settings</DropdownMenuItem>
             <DropdownMenuItem className="focus:bg-primary/10 focus:text-primary cursor-pointer">Billing & Usage</DropdownMenuItem>
             <DropdownMenuSeparator className="bg-border/50" />
-            <DropdownMenuItem className="text-destructive focus:bg-destructive/10 focus:text-destructive cursor-pointer">
+            <DropdownMenuItem className="text-destructive focus:bg-destructive/10 focus:text-destructive cursor-pointer" onClick={() => navigate("/settings")}>
               <LogOut className="w-4 h-4 mr-2" />
               Disconnect
             </DropdownMenuItem>

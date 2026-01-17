@@ -1,3 +1,4 @@
+import { useState, useEffect } from "react"
 import { 
   FileText, 
   Search, 
@@ -8,7 +9,8 @@ import {
   CheckCircle2,
   Clock,
   Plus,
-  AlertCircle
+  AlertCircle,
+  Trash2
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,6 +24,7 @@ import {
 import { cn } from "@/lib/utils"
 import { CreateDocumentModal } from "./CreateDocumentModal"
 import { EmptyState, ErrorState, TableSkeleton } from "@/components/ui/states"
+import { useDocumentProcessing } from "@/hooks/useAPI"
 
 /**
  * REFACTORED KNOWLEDGE BASE COMPONENT
@@ -44,8 +47,74 @@ export function KnowledgeBase({
   onRefresh
 }: KnowledgeBaseProps) {
   
+  const [localDocs, setLocalDocs] = useState<any[] | null>(null)
+  
+  // Sync local docs with external data
+  useEffect(() => {
+    if (documentsData) {
+      setLocalDocs(documentsData)
+    }
+  }, [documentsData])
+
   const isLoading = externalLoading ?? false
   const error = externalError ?? null
+  const { deleteDocument, deleteDocumentsBatch } = useDocumentProcessing()
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+
+  const toggleSelect = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation()
+    setSelectedIds(prev => 
+      prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]
+    )
+  }
+
+  const toggleSelectAll = () => {
+    if (selectedIds.length === (displayDocs?.length || 0)) {
+      setSelectedIds([])
+    } else {
+      setSelectedIds(displayDocs?.map(d => d._id) || [])
+    }
+  }
+
+  const handleDelete = async (e: React.MouseEvent, docId: string) => {
+    e.stopPropagation()
+    if (window.confirm("Are you sure you want to delete this document? This will remove all associated graph data.")) {
+      // Optimistic update
+      if (localDocs) {
+        setLocalDocs(prev => prev ? prev.filter(d => d._id !== docId) : null)
+      }
+      
+      const result = await deleteDocument(docId)
+      if (result.success) {
+        setSelectedIds(prev => prev.filter(id => id !== docId))
+        onRefresh?.()
+      } else {
+        alert("Failed to delete document")
+        // Rollback if needed
+        if (documentsData) setLocalDocs(documentsData)
+      }
+    }
+  }
+
+  const handleBatchDelete = async () => {
+    if (selectedIds.length === 0) return
+    if (window.confirm(`Are you sure you want to delete ${selectedIds.length} documents? This will remove all associated graph data.`)) {
+      // Optimistic update
+      const idsToDelete = [...selectedIds]
+      if (localDocs) {
+        setLocalDocs(prev => prev ? prev.filter(d => !idsToDelete.includes(d._id)) : null)
+      }
+      
+      const result = await deleteDocumentsBatch(idsToDelete)
+      if (result.success) {
+        setSelectedIds([])
+        onRefresh?.()
+      } else {
+        alert("Failed to delete documents")
+        if (documentsData) setLocalDocs(documentsData)
+      }
+    }
+  }
 
   const getStatusIcon = (status: string) => {
     switch (status) {
@@ -73,7 +142,7 @@ export function KnowledgeBase({
     })
   }
 
-  const displayDocs = documentsData || []
+  const displayDocs = localDocs || documentsData || []
 
   return (
     <div className="space-y-6">
@@ -83,6 +152,18 @@ export function KnowledgeBase({
           <p className="text-muted-foreground font-light text-sm">Manage your source documents and monitor extraction status.</p>
         </div>
         <div className="flex gap-2">
+          {selectedIds.length > 0 && (
+            <Button 
+              variant="destructive" 
+              size="sm" 
+              className="gap-2 h-8 text-xs font-mono"
+              onClick={handleBatchDelete}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              DELETE SELECTED ({selectedIds.length})
+            </Button>
+          )}
+
           <Button variant="outline" size="sm" className="gap-2 h-8 text-xs border-border/60 font-mono">
             <Download className="w-3.5 h-3.5" />
             EXPORT
@@ -141,6 +222,14 @@ export function KnowledgeBase({
               <table className="w-full text-left text-sm">
                 <thead className="bg-muted/30 text-muted-foreground text-[10px] uppercase tracking-wider font-medium font-mono">
                   <tr>
+                    <th className="py-3 px-4 w-10">
+                      <input 
+                        type="checkbox" 
+                        className="rounded border-border/50 bg-background"
+                        checked={selectedIds.length > 0 && selectedIds.length === (displayDocs?.length || 0)}
+                        onChange={toggleSelectAll}
+                      />
+                    </th>
                     <th className="py-3 px-4 font-medium">Name</th>
                     <th className="py-3 px-4 font-medium w-32">Status</th>
                     <th className="py-3 px-4 font-medium w-24 hidden md:table-cell">Size</th>
@@ -152,9 +241,20 @@ export function KnowledgeBase({
                   {displayDocs.map((doc: any) => (
                     <tr 
                       key={doc._id} 
-                      className="group hover:bg-muted/40 transition-colors cursor-pointer"
+                      className={cn(
+                        "group hover:bg-muted/40 transition-colors cursor-pointer",
+                        selectedIds.includes(doc._id) && "bg-primary/5 hover:bg-primary/10"
+                      )}
                       onClick={() => onSelectDoc(doc._id)}
                     >
+                      <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
+                        <input 
+                          type="checkbox" 
+                          className="rounded border-border/50 bg-background"
+                          checked={selectedIds.includes(doc._id)}
+                          onChange={(e) => toggleSelect(e as any, doc._id)}
+                        />
+                      </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded bg-background border border-border/50 flex items-center justify-center text-muted-foreground group-hover:text-foreground group-hover:border-primary/30 transition-all">
@@ -194,11 +294,17 @@ export function KnowledgeBase({
                                 <MoreVertical className="w-3.5 h-3.5" />
                               </Button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-40">
-                              <DropdownMenuItem>View Graph</DropdownMenuItem>
-                              <DropdownMenuItem>Download</DropdownMenuItem>
-                              <DropdownMenuItem className="text-destructive focus:text-destructive">Delete</DropdownMenuItem>
-                            </DropdownMenuContent>
+                             <DropdownMenuContent align="end" className="w-40">
+                               <DropdownMenuItem>View Graph</DropdownMenuItem>
+                               <DropdownMenuItem>Download</DropdownMenuItem>
+                               <DropdownMenuItem 
+                                 className="text-destructive focus:text-destructive"
+                                 onClick={(e) => handleDelete(e, doc._id)}
+                               >
+                                 Delete
+                               </DropdownMenuItem>
+                             </DropdownMenuContent>
+
                           </DropdownMenu>
                         </div>
                       </td>

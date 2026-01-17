@@ -3,16 +3,32 @@ import { Sidebar } from "./Sidebar"
 import { Search, Bell, Moon, Sun, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { useLocation, useNavigate } from "react-router-dom"
 
 interface MainLayoutProps {
   children: React.ReactNode
-  activeTab: string
-  onTabChange: (tab: string) => void
 }
 
-export function MainLayout({ children, activeTab, onTabChange }: MainLayoutProps) {
+export function MainLayout({ children }: MainLayoutProps) {
   const [collapsed, setCollapsed] = React.useState(false)
   const [theme, setTheme] = React.useState<"light" | "dark">("dark")
+  const [searchQuery, setSearchQuery] = React.useState("")
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  // Sync search input with URL
+  React.useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const q = params.get("q")
+    if (q) setSearchQuery(q)
+    else if (location.pathname !== "/search") setSearchQuery("")
+  }, [location])
+
+  const handleSearch = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && searchQuery.trim()) {
+      navigate(`/search?q=${encodeURIComponent(searchQuery)}`)
+    }
+  }
 
   const toggleTheme = () => {
     const newTheme = theme === "light" ? "dark" : "light"
@@ -22,15 +38,18 @@ export function MainLayout({ children, activeTab, onTabChange }: MainLayoutProps
     }
   }
 
-  // Map simple IDs to display titles
-  const pageTitles: Record<string, string> = {
-    dashboard: "Overview",
-    documents: "Knowledge Base",
-    query: "Ask SAGE",
-    graph: "Network Insights",
-    search: "Global Search",
-    settings: "Settings",
-    help: "Support"
+  // Map paths to display titles
+  const getPageTitle = () => {
+    const path = location.pathname
+    if (path === "/") return "Overview"
+    if (path === "/documents") return "Knowledge Base"
+    if (path.startsWith("/documents/")) return "Document Detail"
+    if (path === "/ask") return "Ask SAGE"
+    if (path === "/insights") return "Network Insights"
+    if (path === "/search") return "Global Search"
+    if (path === "/settings") return "Settings"
+    if (path === "/help") return "Support"
+    return "SAGE"
   }
 
   return (
@@ -38,16 +57,14 @@ export function MainLayout({ children, activeTab, onTabChange }: MainLayoutProps
       <Sidebar 
         collapsed={collapsed} 
         onToggle={() => setCollapsed(!collapsed)} 
-        activeTab={activeTab}
-        onTabChange={onTabChange}
       />
       
       <main className="flex-1 flex flex-col min-w-0 relative">
         {/* Minimal Header */}
         <header className="flex items-center justify-between h-16 px-8 border-b border-border/40 bg-background/80 backdrop-blur-md sticky top-0 z-10">
           <div className="flex items-center gap-4 flex-1">
-            <h1 className="text-sm font-semibold tracking-tight text-foreground/90">
-              {pageTitles[activeTab] || "SAGE"}
+            <h1 className="text-sm font-semibold tracking-tight text-foreground/90 transition-all">
+              {getPageTitle()}
             </h1>
             
             {/* Divider */}
@@ -59,10 +76,12 @@ export function MainLayout({ children, activeTab, onTabChange }: MainLayoutProps
               <Input 
                 placeholder="Search resources..." 
                 className="pl-9 h-9 bg-muted/40 border-transparent focus-visible:bg-background focus-visible:ring-1 focus-visible:ring-primary/20 transition-all text-xs"
-                onFocus={() => onTabChange("search")}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={handleSearch}
               />
               <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 pointer-events-none">
-                <span className="text-[10px] text-muted-foreground bg-background border rounded px-1.5 py-0.5">⌘K</span>
+                <span className="text-[10px] text-muted-foreground bg-background border rounded px-1.5 py-0.5">⏎</span>
               </div>
             </div>
           </div>

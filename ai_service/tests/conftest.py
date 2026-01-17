@@ -89,7 +89,7 @@ def mock_settings():
         neo4j_database: str = "neo4j"
 
         ollama_host: str = "http://localhost:11434"
-        ollama_model: str = "llama3"
+        ollama_model: str = "smollm2:135m"
         ollama_embed_model: str = "nomic-embed-text"
 
         embedding_model: str = "all-MiniLM-L6-v2"
@@ -154,7 +154,7 @@ def mock_llm_client():
     client.generate = AsyncMock(
         return_value=MagicMock(
             content="This is a test response from the LLM.",
-            model="llama3",
+            model="smollm2:135m",
             total_duration=1000000000,
             prompt_eval_count=10,
             eval_count=50,

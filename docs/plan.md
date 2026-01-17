@@ -231,7 +231,7 @@ class Settings(BaseSettings):
     
     # Ollama
     ollama_host: str = "http://localhost:11434"
-    ollama_model: str = "llama3"
+    ollama_model: str = "smollm2:135m"
     embedding_model: str = "all-MiniLM-L6-v2"
     
     # Tavily

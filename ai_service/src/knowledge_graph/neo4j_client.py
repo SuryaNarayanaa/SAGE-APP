@@ -177,8 +177,13 @@ class Neo4jClient:
         self, user_id: Optional[str] = None, limit: int = 50
     ) -> list[SourceDocument]:
         """Get all documents ordered by creation time."""
-        if user_id:
-            query = "MATCH (d:SourceDocument {user_id: $user_id}) RETURN d ORDER BY d.created_at DESC LIMIT $limit"
+        if user_id and user_id != "anonymous":
+            # Return documents for this user PLUS any public/anonymous documents
+            query = """
+            MATCH (d:SourceDocument) 
+            WHERE d.user_id = $user_id OR d.user_id IS NULL OR d.user_id = 'anonymous'
+            RETURN d ORDER BY d.created_at DESC LIMIT $limit
+            """
             params = {"user_id": user_id, "limit": limit}
         else:
             query = "MATCH (d:SourceDocument) RETURN d ORDER BY d.created_at DESC LIMIT $limit"
@@ -205,6 +210,64 @@ class Neo4jClient:
         query = f"MATCH (d:SourceDocument {{id: $id}}) SET {', '.join(set_clauses)}"
         async with self.session() as session:
             await session.run(query, **params)
+
+    async def delete_document(self, document_id: str) -> bool:
+        """
+        Delete a document and all its associated chunks and entities.
+        Entities that are only linked to this document will be deleted.
+        Entities linked to other documents are preserved.
+        """
+        async with self.session() as session:
+            # Step 1: Delete entities that are ONLY linked to this document
+            # (entities with source_document_id = this doc and no other connections)
+            orphan_entity_query = """
+            MATCH (e:Entity {source_document_id: $id})
+            WHERE NOT EXISTS {
+                MATCH (c:ContentChunk)-[:MENTIONS]->(e)
+                WHERE c.document_id <> $id
+            }
+            DETACH DELETE e
+            """
+            await session.run(orphan_entity_query, id=document_id)
+
+            # Step 2: Delete chunks and their relationships, then the document
+            query = """
+            MATCH (d:SourceDocument {id: $id})
+            OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:ContentChunk)
+            DETACH DELETE c, d
+            """
+            result = await session.run(query, id=document_id)
+            summary = await result.consume()
+            return summary.counters.nodes_deleted > 0
+
+    async def delete_documents_batch(self, document_ids: list[str]) -> int:
+        """
+        Delete multiple documents and their associated chunks and entities.
+        Returns the number of nodes deleted.
+        """
+        async with self.session() as session:
+            # Step 1: Delete orphaned entities (only linked to these documents)
+            orphan_entity_query = """
+            MATCH (e:Entity)
+            WHERE e.source_document_id IN $ids
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk)-[:MENTIONS]->(e)
+                WHERE NOT c.document_id IN $ids
+            }
+            DETACH DELETE e
+            """
+            await session.run(orphan_entity_query, ids=document_ids)
+
+            # Step 2: Delete chunks and documents
+            query = """
+            MATCH (d:SourceDocument)
+            WHERE d.id IN $ids
+            OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:ContentChunk)
+            DETACH DELETE c, d
+            """
+            result = await session.run(query, ids=document_ids)
+            summary = await result.consume()
+            return summary.counters.nodes_deleted
 
     # ==================== Chunk Operations ====================
 

@@ -15,28 +15,51 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { useSearch } from "@/hooks/useAPI"
+import { useSearchParams, useNavigate } from "react-router-dom"
 
 export function GlobalSearch() {
-  const [query, setQuery] = React.useState("")
+  const [searchParams, setSearchParams] = useSearchParams()
+  const initialQuery = searchParams.get("q") || ""
+  const [query, setQuery] = React.useState(initialQuery)
   const [filter, setFilter] = React.useState<"all" | "documents" | "entities" | "messages">("all")
   const { search, results: apiResults, isLoading } = useSearch()
+  const navigate = useNavigate()
 
   const handleSearch = (e?: React.FormEvent) => {
     e?.preventDefault()
     if (query.trim()) {
+      setSearchParams({ q: query })
       search(query)
     }
   }
 
-  // Trigger search on mount with default query if needed
+  // Trigger search when query param changes
   React.useEffect(() => {
-    // search("Revenue growth") // Optional default search
-  }, [])
+    const q = searchParams.get("q")
+    if (q) {
+      setQuery(q)
+      search(q)
+    }
+  }, [searchParams, search])
 
   const results = {
-    documents: apiResults?.results?.filter((r: any) => r.document_id) || [],
-    entities: apiResults?.results?.filter((r: any) => r.type && r.type !== 'chunk' && r.type !== 'document') || [],
+    documents: apiResults?.results?.filter((r: any) => r.document_id || r.source === 'vector' || r.source === 'hybrid') || [],
+    entities: apiResults?.results?.filter((r: any) => r.source === 'graph' || (r.type && r.type !== 'chunk' && r.type !== 'document')) || [],
     messages: [] // We don't have past queries in this API yet
+  }
+
+  // Display name helper
+  const getDisplayName = (res: any) => {
+    if (res.filename) return res.filename;
+    if (res.metadata?.filename) return res.metadata.filename;
+    if (res.label) return res.label;
+    if (res.name) return res.name;
+    return "Untitled Result";
+  }
+
+  // Content snippet helper
+  const getContent = (res: any) => {
+    return res.content || res.snippet || res.text || "";
   }
 
   return (
@@ -102,18 +125,25 @@ export function GlobalSearch() {
             </div>
             <div className="grid gap-3">
               {results.documents.map((doc: any, i: number) => (
-                <Card key={i} className="border-none bg-sidebar-accent/20 hover:bg-sidebar-accent/40 transition-colors cursor-pointer group shadow-none">
+                <Card 
+                  key={i} 
+                  className="border-none bg-sidebar-accent/20 hover:bg-sidebar-accent/40 transition-colors cursor-pointer group shadow-none"
+                  onClick={() => {
+                    const id = doc.document_id || doc._id || doc.id;
+                    if (id) navigate(`/documents/${id}`);
+                  }}
+                >
                   <CardContent className="p-4 flex gap-4">
                     <div className="w-12 h-12 rounded-lg bg-background border flex items-center justify-center shrink-0 group-hover:border-primary/50 transition-colors">
                       <FileText className="w-6 h-6 text-muted-foreground" />
                     </div>
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex items-center justify-between">
-                        <h4 className="font-bold group-hover:text-primary transition-colors">{doc.filename || "Untitled Document"}</h4>
+                        <h4 className="font-bold group-hover:text-primary transition-colors">{getDisplayName(doc)}</h4>
                         <span className="text-[10px] text-muted-foreground font-mono uppercase">{doc.score ? `Score: ${doc.score.toFixed(2)}` : ""}</span>
                       </div>
-                      <p className="text-sm text-muted-foreground leading-relaxed">
-                        {doc.content}
+                      <p className="text-sm text-muted-foreground leading-relaxed line-clamp-2">
+                        {getContent(doc)}
                       </p>
                       {doc.page_number && <p className="text-[10px] text-primary/60 font-mono">PAGE {doc.page_number}</p>}
                     </div>
@@ -139,10 +169,11 @@ export function GlobalSearch() {
                          <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center">
                             <Hash className="w-5 h-5 text-primary" />
                          </div>
-                         <div>
-                            <h4 className="font-bold text-sm group-hover:text-primary transition-colors">{ent.label}</h4>
-                            <Badge variant="outline" className="text-[10px] uppercase font-mono mt-0.5">{ent.type}</Badge>
-                         </div>
+                          <div>
+                             <h4 className="font-bold text-sm group-hover:text-primary transition-colors">{getDisplayName(ent)}</h4>
+                             <Badge variant="outline" className="text-[10px] uppercase font-mono mt-0.5">{ent.type || ent.source || 'Entity'}</Badge>
+                          </div>
+
                       </div>
                       {ent.metadata?.score && (
                         <div className="text-right">

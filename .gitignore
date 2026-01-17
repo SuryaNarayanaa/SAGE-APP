@@ -11,3 +11,4 @@ wheels/
 
 .env.local
 node_modules
+ai_service/.env

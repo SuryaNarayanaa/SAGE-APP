@@ -28,6 +28,7 @@ export interface Message {
 
 export interface UseSageAgentOptions {
   userId: string;
+  documentIds?: string[];
   onError?: (error: Error) => void;
 }
 
@@ -134,7 +135,7 @@ export function useSageAgent(options: UseSageAgentOptions) {
   /**
    * Send a message to the agent
    */
-  const sendMessage = useCallback(async (message: string) => {
+  const sendMessage = useCallback(async (message: string, documentIds?: string[]) => {
     setIsLoading(true);
     setError(null);
 
@@ -158,6 +159,7 @@ export function useSageAgent(options: UseSageAgentOptions) {
           question: message,
           use_web_search: true,
           max_contexts: 10,
+          document_ids: documentIds || options.documentIds,
         }),
       });
 

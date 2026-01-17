@@ -1,4 +1,5 @@
 import * as React from "react"
+import { Routes, Route, Navigate, useNavigate, useParams } from "react-router-dom"
 import { MainLayout } from "@/components/Layout/MainLayout"
 import { Dashboard } from "@/components/Dashboard"
 import { KnowledgeBase } from "@/components/KnowledgeBase"
@@ -12,23 +13,27 @@ import { useAuth } from "@/providers/AuthProvider"
 import { useUserDocuments, useWorkspaceStats } from "@/hooks/useAPI"
 
 /**
- * ROOT APP COMPONENT - Integrated with AI Service API
+ * ROOT APP COMPONENT - Integrated with AI Service API and React Router
  */
 export function App() {
-  const [activeTab, setActiveTab] = React.useState("dashboard")
-  const [selectedDocId, setSelectedDocId] = React.useState<string | null>(null)
   const [isInitializing, setIsInitializing] = React.useState(true)
   const [backendStatus, setBackendStatus] = React.useState<"checking" | "online" | "offline">("checking")
 
   const { userId, isAuthenticated, isLoading: authLoading, login, logout } = useAuth()
+  const navigate = useNavigate()
   
   // Fetch user documents if authenticated
-  const { documents, refresh: refreshDocs } = useUserDocuments(userId ?? undefined)
+  const { 
+    documents, 
+    isLoading: docsLoading, 
+    error: docsError, 
+    refresh: refreshDocs 
+  } = useUserDocuments(userId ?? undefined)
   
   // Fetch real workspace stats from the API
-  const { stats: workspaceStats, refresh: refreshStats } = useWorkspaceStats()
+  const { stats: workspaceStats, refresh: refreshStats } = useWorkspaceStats(userId ?? undefined)
 
-  // Check backend health on startup instead of artificial delay
+  // Check backend health on startup
   React.useEffect(() => {
     const checkBackend = async () => {
       try {
@@ -46,24 +51,13 @@ export function App() {
     checkBackend()
   }, [])
 
-  const handleNavigate = (tab: string) => {
-    setSelectedDocId(null)
-    setActiveTab(tab)
-  }
-
-  const handleSelectDoc = (id: string) => {
-    setSelectedDocId(id)
-    setActiveTab("documents")
-  }
-
   const handleLogin = async (email: string, name: string) => {
     await login(email, name)
   }
 
   const handleLogout = () => {
     logout()
-    setActiveTab("dashboard")
-    setSelectedDocId(null)
+    navigate("/")
   }
 
   // Compute stats data for dashboard using real API data
@@ -79,39 +73,6 @@ export function App() {
       completedDocuments: documents.filter((d: any) => d.status === "completed").length,
     }
   }, [documents, workspaceStats])
-
-  const renderContent = () => {
-    if (activeTab === "documents" && selectedDocId) {
-      return <DocumentDetail documentId={selectedDocId} onBack={() => setSelectedDocId(null)} />
-    }
-
-    switch (activeTab) {
-      case "dashboard": 
-        return (
-          <Dashboard 
-            onNavigate={handleNavigate} 
-            onSelectDoc={handleSelectDoc}
-            statsData={statsData}
-            recentDocsData={documents?.slice(0, 5)}
-            isLoading={documents === undefined}
-          />
-        )
-      case "documents": 
-        return (
-          <KnowledgeBase 
-            onSelectDoc={handleSelectDoc}
-            documentsData={documents}
-            isLoading={documents === undefined}
-            onRefresh={() => { refreshDocs(); refreshStats(); }}
-          />
-        )
-      case "query": return <AskSage />
-      case "graph": return <Insights />
-      case "search": return <GlobalSearch />
-      case "settings": return <Settings onLogout={handleLogout} />
-      default: return <Dashboard onNavigate={handleNavigate} onSelectDoc={handleSelectDoc} />
-    }
-  }
 
   if (isInitializing || authLoading) {
     return (
@@ -165,13 +126,49 @@ export function App() {
   }
 
   return (
-    <MainLayout 
-      activeTab={activeTab} 
-      onTabChange={handleNavigate}
-    >
-      {renderContent()}
+    <MainLayout>
+      <Routes>
+        <Route path="/" element={
+          <Dashboard 
+            onNavigate={(tab) => navigate(tab === "dashboard" ? "/" : `/${tab}`)} 
+            onSelectDoc={(id) => navigate(`/documents/${id}`)}
+            statsData={statsData}
+            recentDocsData={documents?.slice(0, 5)}
+            isLoading={documents === undefined}
+          />
+        } />
+        <Route path="/documents" element={
+          <KnowledgeBase 
+            onSelectDoc={(id) => navigate(`/documents/${id}`)}
+            documentsData={documents}
+            isLoading={docsLoading && documents === undefined}
+            error={docsError}
+            onRefresh={() => { refreshDocs(); refreshStats(); }}
+          />
+        } />
+        <Route path="/documents/:documentId" element={
+          <DocumentDetailWrapper />
+        } />
+        <Route path="/ask" element={<AskSage documents={documents} />} />
+        <Route path="/insights" element={<Insights />} />
+        <Route path="/search" element={<GlobalSearch />} />
+        <Route path="/settings" element={<Settings onLogout={handleLogout} />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
     </MainLayout>
   )
+}
+
+/**
+ * Wrapper for DocumentDetail to extract params from URL
+ */
+function DocumentDetailWrapper() {
+  const { documentId } = useParams<{ documentId: string }>()
+  const navigate = useNavigate()
+  
+  if (!documentId) return <Navigate to="/documents" />
+  
+  return <DocumentDetail documentId={documentId} onBack={() => navigate("/documents")} />
 }
 
 export default App;

@@ -27,7 +27,9 @@ class Settings(BaseSettings):
 
     # Ollama LLM Configuration (Fallback)
     ollama_host: str = Field(default="http://localhost:11434", description="Ollama server URL")
-    ollama_model: str = Field(default="llama3", description="Default Ollama model for generation")
+    ollama_model: str = Field(
+        default="smollm2:135m", description="Default Ollama model for generation"
+    )
     ollama_embed_model: str = Field(
         default="nomic-embed-text", description="Ollama model for embeddings"
     )

@@ -8,13 +8,26 @@ import {
   FileText,
   RotateCcw,
   Sparkles,
-  Clock
+  Clock,
+  X,
+  Upload
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
+import { Badge } from "@/components/ui/badge"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/providers/AuthProvider"
 import { useSageAgent, useRateLimits } from "@/hooks/useConvexAgent"
+import { useFileUpload } from "@/hooks/useAPI"
 
 /**
  * ASK SAGE COMPONENT - Connected to AI Service with Agent Support
@@ -45,6 +58,7 @@ interface Message {
 
 interface AskSageProps {
   documentIds?: string[]
+  documents?: any[]
 }
 
 // Welcome message for new conversations
@@ -63,12 +77,15 @@ const SUGGESTED_QUERIES = [
   "What are the most frequently mentioned concepts?"
 ]
 
-export function AskSage({ documentIds: _documentIds }: AskSageProps) {
+export function AskSage({ documentIds: _documentIds, documents = [] }: AskSageProps) {
   const [input, setInput] = React.useState("")
   const [useWebSearch, setUseWebSearch] = React.useState(true)
+  const [selectedDocIds, setSelectedDocIds] = React.useState<string[]>([])
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
+  const fileInputRef = React.useRef<HTMLInputElement>(null)
   
   const { userId, isAuthenticated } = useAuth()
+  const { uploadFile } = useFileUpload()
   
   // Use the SAGE agent hook for conversation management
   const {
@@ -79,6 +96,7 @@ export function AskSage({ documentIds: _documentIds }: AskSageProps) {
     clearConversation,
   } = useSageAgent({
     userId: userId || "anonymous",
+    documentIds: selectedDocIds,
     onError: (error) => console.error("Agent error:", error),
   })
 
@@ -107,6 +125,21 @@ export function AskSage({ documentIds: _documentIds }: AskSageProps) {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [displayMessages])
 
+  // Handle file upload
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file || !userId) return
+
+    try {
+      const result = await uploadFile(file, userId)
+      if (result.documentId) {
+        setSelectedDocIds(prev => [...prev, result.documentId])
+      }
+    } catch (error) {
+      console.error("Upload failed:", error)
+    }
+  }
+
   // Handle sending a message
   const handleSend = async () => {
     if (!input.trim() || isLoading) return
@@ -126,7 +159,7 @@ export function AskSage({ documentIds: _documentIds }: AskSageProps) {
     }
 
     try {
-      await sendMessage(question)
+      await sendMessage(question, selectedDocIds)
     } catch (error) {
       // Error is handled by the hook
       console.error("Failed to send message:", error)
@@ -146,6 +179,15 @@ export function AskSage({ documentIds: _documentIds }: AskSageProps) {
 
   const handleNewConversation = () => {
     clearConversation()
+    setSelectedDocIds([])
+  }
+
+  const toggleDocument = (docId: string) => {
+    setSelectedDocIds(prev => 
+      prev.includes(docId) 
+        ? prev.filter(id => id !== docId)
+        : [...prev, docId]
+    )
   }
 
   // Format rate limit retry time
@@ -158,6 +200,9 @@ export function AskSage({ documentIds: _documentIds }: AskSageProps) {
 
   const retryTime = formatRetryTime(rateLimitStatus.aiQueries.retryAt)
   const isRateLimited = !rateLimitStatus.aiQueries.allowed
+  
+  // Get selected document objects for display
+  const selectedDocs = documents.filter(d => selectedDocIds.includes(d._id))
 
   return (
     <div className="flex flex-col h-[calc(100vh-140px)] max-w-4xl mx-auto w-full relative">
@@ -292,6 +337,24 @@ export function AskSage({ documentIds: _documentIds }: AskSageProps) {
               <span>{agentError}</span>
             </div>
           )}
+          
+          {/* Selected Contexts */}
+          {selectedDocs.length > 0 && (
+            <div className="flex flex-wrap gap-2 mb-2 px-1">
+              {selectedDocs.map(doc => (
+                <Badge key={doc._id} variant="secondary" className="h-6 text-[10px] gap-1 bg-primary/10 text-primary border-primary/20 hover:bg-primary/20">
+                  <FileText className="w-3 h-3" />
+                  {doc.filename.length > 20 ? doc.filename.substring(0, 20) + '...' : doc.filename}
+                  <button 
+                    onClick={() => toggleDocument(doc._id)}
+                    className="ml-1 rounded-full hover:bg-primary/20 p-0.5"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
 
           <div className={cn(
             "relative bg-card/80 border border-border/60 focus-within:border-primary/40 focus-within:ring-1 focus-within:ring-primary/10 rounded-xl shadow-lg transition-all overflow-hidden neon-border",
@@ -314,9 +377,65 @@ export function AskSage({ documentIds: _documentIds }: AskSageProps) {
             
             <div className="flex items-center justify-between px-3 pb-3 pt-1 border-t border-border/20 bg-muted/5">
               <div className="flex items-center gap-1">
-                <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-white/5">
-                  <Paperclip className="w-4 h-4" />
-                </Button>
+                <input 
+                  type="file" 
+                  ref={fileInputRef} 
+                  className="hidden" 
+                  onChange={handleFileUpload}
+                  accept=".pdf,.txt,.doc,.docx"
+                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground hover:bg-white/5 relative">
+                      <Paperclip className="w-4 h-4" />
+                      {selectedDocIds.length > 0 && (
+                        <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-primary" />
+                      )}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-64 max-h-80 overflow-y-auto">
+                    <DropdownMenuLabel className="flex items-center justify-between">
+                      Attach Context
+                      <Button 
+                        variant="ghost" 
+                        size="icon" 
+                        className="h-5 w-5" 
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Upload className="w-3 h-3" />
+                      </Button>
+                    </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem 
+                      className="text-xs gap-2 cursor-pointer text-primary"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Upload className="w-3 h-3" />
+                      Upload New Document
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {documents.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-muted-foreground">
+                        No documents found. Upload documents in Knowledge Base first.
+                      </div>
+                    ) : (
+                      documents.map(doc => (
+                        <DropdownMenuCheckboxItem
+                          key={doc._id}
+                          checked={selectedDocIds.includes(doc._id)}
+                          onCheckedChange={() => toggleDocument(doc._id)}
+                          className="text-xs"
+                        >
+                          <div className="flex items-center gap-2 truncate">
+                            <FileText className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{doc.filename}</span>
+                          </div>
+                        </DropdownMenuCheckboxItem>
+                      ))
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+
                 <Button 
                   variant="ghost" 
                   size="sm" 

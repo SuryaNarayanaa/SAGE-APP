@@ -14,6 +14,7 @@ from prometheus_fastapi_instrumentator import Instrumentator
 import logging
 import sys
 import asyncio
+from typing import Optional
 
 from ..config.settings import settings
 from ..knowledge_graph.neo4j_client import neo4j_client
@@ -354,7 +355,7 @@ async def get_stats():
 
 
 @app.get("/workspace/stats", tags=["system"])
-async def get_workspace_stats():
+async def get_workspace_stats(user_id: Optional[str] = None):
     """
     Get comprehensive workspace statistics.
 
@@ -387,11 +388,20 @@ async def get_workspace_stats():
         try:
             async with neo4j_client.session() as session:
                 # Document counts by status
-                doc_query = """
+                where_clause = ""
+                params = {}
+                if user_id and user_id != "anonymous":
+                    where_clause = (
+                        "WHERE d.user_id = $user_id OR d.user_id IS NULL OR d.user_id = 'anonymous'"
+                    )
+                    params["user_id"] = user_id
+
+                doc_query = f"""
                 MATCH (d:SourceDocument)
+                {where_clause}
                 RETURN d.status as status, d.file_type as file_type, count(d) as count
                 """
-                result = await session.run(doc_query)
+                result = await session.run(doc_query, **params)
                 total_docs = 0
                 by_status = {}
                 by_type = {}
