@@ -215,11 +215,10 @@ class Neo4jClient:
         """
         Delete a document and all its associated chunks and entities.
         Entities that are only linked to this document will be deleted.
-        Entities linked to other documents are preserved.
+        Entities linked to other documents are preserved but their stale refs are cleaned.
         """
         async with self.session() as session:
             # Step 1: Delete entities that are ONLY linked to this document
-            # (entities with source_document_id = this doc and no other connections)
             orphan_entity_query = """
             MATCH (e:Entity {source_document_id: $id})
             WHERE NOT EXISTS {
@@ -230,7 +229,15 @@ class Neo4jClient:
             """
             await session.run(orphan_entity_query, id=document_id)
 
-            # Step 2: Delete chunks and their relationships, then the document
+            # Step 2: Update surviving entities to clear stale source references
+            update_stale_entity_refs = """
+            MATCH (e:Entity)
+            WHERE e.source_document_id = $id
+            SET e.source_document_id = null, e.source_chunk_id = null
+            """
+            await session.run(update_stale_entity_refs, id=document_id)
+
+            # Step 3: Delete chunks and document
             query = """
             MATCH (d:SourceDocument {id: $id})
             OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:ContentChunk)
@@ -238,6 +245,18 @@ class Neo4jClient:
             """
             result = await session.run(query, id=document_id)
             summary = await result.consume()
+
+            # Step 4: Clean stale relationship source_chunk_id references
+            cleanup_rel_refs = """
+            MATCH ()-[r]->()
+            WHERE r.source_chunk_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk {id: r.source_chunk_id})
+            }
+            SET r.source_chunk_id = null
+            """
+            await session.run(cleanup_rel_refs)
+
             return summary.counters.nodes_deleted > 0
 
     async def delete_documents_batch(self, document_ids: list[str]) -> int:
@@ -258,7 +277,15 @@ class Neo4jClient:
             """
             await session.run(orphan_entity_query, ids=document_ids)
 
-            # Step 2: Delete chunks and documents
+            # Step 2: Update surviving entities to clear stale source references
+            update_stale_entity_refs = """
+            MATCH (e:Entity)
+            WHERE e.source_document_id IN $ids
+            SET e.source_document_id = null, e.source_chunk_id = null
+            """
+            await session.run(update_stale_entity_refs, ids=document_ids)
+
+            # Step 3: Delete chunks and documents
             query = """
             MATCH (d:SourceDocument)
             WHERE d.id IN $ids
@@ -267,12 +294,39 @@ class Neo4jClient:
             """
             result = await session.run(query, ids=document_ids)
             summary = await result.consume()
+
+            # Step 4: Clean stale relationship source_chunk_id references
+            cleanup_rel_refs = """
+            MATCH ()-[r]->()
+            WHERE r.source_chunk_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk {id: r.source_chunk_id})
+            }
+            SET r.source_chunk_id = null
+            """
+            await session.run(cleanup_rel_refs)
+
             return summary.counters.nodes_deleted
 
     # ==================== Chunk Operations ====================
 
     async def create_chunk(self, chunk: ContentChunk) -> ContentChunk:
-        """Create a content chunk node."""
+        """
+        Create a content chunk node.
+
+        Raises:
+            ValueError: If parent document does not exist
+        """
+        # First verify the parent document exists
+        verify_query = "MATCH (d:SourceDocument {id: $document_id}) RETURN d.id"
+        async with self.session() as session:
+            result = await session.run(verify_query, document_id=chunk.document_id)
+            record = await result.single()
+            if not record:
+                raise ValueError(
+                    f"Cannot create chunk: parent document '{chunk.document_id}' does not exist"
+                )
+
         query = """
         MATCH (d:SourceDocument {id: $document_id})
         MERGE (c:ContentChunk {id: $id})
@@ -581,6 +635,198 @@ class Neo4jClient:
                 score = record["score"]
                 results.append((chunk, score))
             return results
+
+    # ==================== Maintenance Operations ====================
+
+    async def cleanup_orphaned_data(self) -> dict[str, int]:
+        """
+        Find and delete orphaned data in the knowledge graph.
+
+        This maintenance function cleans up:
+        1. Chunks without parent documents (orphaned chunks)
+        2. Entities without any MENTIONS relationships (orphaned entities)
+        3. Stale source_document_id/source_chunk_id references on entities
+        4. Stale source_chunk_id references on relationships
+
+        Returns:
+            Dictionary with counts of cleaned items
+        """
+        cleanup_stats = {
+            "orphaned_chunks_deleted": 0,
+            "orphaned_entities_deleted": 0,
+            "stale_entity_refs_cleared": 0,
+            "stale_relationship_refs_cleared": 0,
+        }
+
+        async with self.session() as session:
+            # 1. Delete orphaned chunks (chunks without parent documents)
+            orphan_chunks_query = """
+            MATCH (c:ContentChunk)
+            WHERE c.document_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (d:SourceDocument {id: c.document_id})
+            }
+            DETACH DELETE c
+            RETURN count(c) as count
+            """
+            result = await session.run(orphan_chunks_query)
+            record = await result.single()
+            cleanup_stats["orphaned_chunks_deleted"] = record["count"] if record else 0
+
+            # 2. Delete orphaned entities (entities with no MENTIONS relationships)
+            orphan_entities_query = """
+            MATCH (e:Entity)
+            WHERE NOT EXISTS {
+                MATCH (:ContentChunk)-[:MENTIONS]->(e)
+            }
+            AND NOT EXISTS {
+                MATCH (e)-[]-()
+            }
+            DETACH DELETE e
+            RETURN count(e) as count
+            """
+            result = await session.run(orphan_entities_query)
+            record = await result.single()
+            cleanup_stats["orphaned_entities_deleted"] = record["count"] if record else 0
+
+            # 3. Clear stale source_document_id references on entities
+            stale_entity_doc_refs = """
+            MATCH (e:Entity)
+            WHERE e.source_document_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (d:SourceDocument {id: e.source_document_id})
+            }
+            SET e.source_document_id = null
+            RETURN count(e) as count
+            """
+            result = await session.run(stale_entity_doc_refs)
+            record = await result.single()
+            cleanup_stats["stale_entity_refs_cleared"] = record["count"] if record else 0
+
+            # 4. Clear stale source_chunk_id references on entities
+            stale_entity_chunk_refs = """
+            MATCH (e:Entity)
+            WHERE e.source_chunk_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk {id: e.source_chunk_id})
+            }
+            SET e.source_chunk_id = null
+            RETURN count(e) as count
+            """
+            result = await session.run(stale_entity_chunk_refs)
+            record = await result.single()
+            cleanup_stats["stale_entity_refs_cleared"] += record["count"] if record else 0
+
+            # 5. Clear stale source_chunk_id references on relationships
+            stale_rel_refs = """
+            MATCH ()-[r]->()
+            WHERE r.source_chunk_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk {id: r.source_chunk_id})
+            }
+            SET r.source_chunk_id = null
+            RETURN count(r) as count
+            """
+            result = await session.run(stale_rel_refs)
+            record = await result.single()
+            cleanup_stats["stale_relationship_refs_cleared"] = record["count"] if record else 0
+
+        total_cleaned = sum(cleanup_stats.values())
+        if total_cleaned > 0:
+            logger.info(f"Orphaned data cleanup completed: {cleanup_stats}")
+        else:
+            logger.info("No orphaned data found during cleanup")
+
+        return cleanup_stats
+
+    async def get_data_consistency_report(self) -> dict[str, Any]:
+        """
+        Generate a data consistency report for the knowledge graph.
+
+        Returns:
+            Dictionary with consistency check results
+        """
+        report = {
+            "orphaned_chunks": 0,
+            "orphaned_entities": 0,
+            "stale_entity_document_refs": 0,
+            "stale_entity_chunk_refs": 0,
+            "stale_relationship_refs": 0,
+            "is_consistent": True,
+        }
+
+        async with self.session() as session:
+            # Count orphaned chunks
+            orphan_chunks = """
+            MATCH (c:ContentChunk)
+            WHERE c.document_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (d:SourceDocument {id: c.document_id})
+            }
+            RETURN count(c) as count
+            """
+            result = await session.run(orphan_chunks)
+            record = await result.single()
+            report["orphaned_chunks"] = record["count"] if record else 0
+
+            # Count orphaned entities
+            orphan_entities = """
+            MATCH (e:Entity)
+            WHERE NOT EXISTS {
+                MATCH (:ContentChunk)-[:MENTIONS]->(e)
+            }
+            AND NOT EXISTS {
+                MATCH (e)-[]-()
+            }
+            RETURN count(e) as count
+            """
+            result = await session.run(orphan_entities)
+            record = await result.single()
+            report["orphaned_entities"] = record["count"] if record else 0
+
+            # Count stale entity document references
+            stale_entity_doc = """
+            MATCH (e:Entity)
+            WHERE e.source_document_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (d:SourceDocument {id: e.source_document_id})
+            }
+            RETURN count(e) as count
+            """
+            result = await session.run(stale_entity_doc)
+            record = await result.single()
+            report["stale_entity_document_refs"] = record["count"] if record else 0
+
+            # Count stale entity chunk references
+            stale_entity_chunk = """
+            MATCH (e:Entity)
+            WHERE e.source_chunk_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk {id: e.source_chunk_id})
+            }
+            RETURN count(e) as count
+            """
+            result = await session.run(stale_entity_chunk)
+            record = await result.single()
+            report["stale_entity_chunk_refs"] = record["count"] if record else 0
+
+            # Count stale relationship references
+            stale_rel = """
+            MATCH ()-[r]->()
+            WHERE r.source_chunk_id IS NOT NULL
+            AND NOT EXISTS {
+                MATCH (c:ContentChunk {id: r.source_chunk_id})
+            }
+            RETURN count(r) as count
+            """
+            result = await session.run(stale_rel)
+            record = await result.single()
+            report["stale_relationship_refs"] = record["count"] if record else 0
+
+        # Determine if data is consistent
+        report["is_consistent"] = all(report[key] == 0 for key in report if key != "is_consistent")
+
+        return report
 
 
 # Singleton instance

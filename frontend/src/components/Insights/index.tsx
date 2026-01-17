@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import ForceGraph2D from "react-force-graph-2d"
 import { 
   Network, 
@@ -12,7 +12,8 @@ import {
   RefreshCw,
   AlertCircle,
   Loader2,
-  X
+  X,
+  MousePointer2
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -25,21 +26,21 @@ import {
   type GraphNode
 } from "@/hooks/useAPI"
 
-// Entity type colors matching backend
+// Entity type colors matching backend - Updated for better visibility
 const ENTITY_COLORS: Record<string, string> = {
-  PERSON: "#FF6B6B",
-  ORGANIZATION: "#4ECDC4",
-  LOCATION: "#45B7D1",
-  DATE: "#96CEB4",
-  EVENT: "#FFEAA7",
-  CONCEPT: "#DDA0DD",
-  PRODUCT: "#98D8C8",
-  TECHNOLOGY: "#F7DC6F",
-  DOCUMENT: "#85C1E9",
-  CHUNK: "#D7BDE2",
-  OTHER: "#AEB6BF",
-  document: "#85C1E9",
-  chunk: "#D7BDE2",
+  PERSON: "#F87171",      // Red-400
+  ORGANIZATION: "#60A5FA", // Blue-400
+  LOCATION: "#34D399",    // Emerald-400
+  DATE: "#FBBF24",        // Amber-400
+  EVENT: "#A78BFA",       // Violet-400
+  CONCEPT: "#F472B6",     // Pink-400
+  PRODUCT: "#FB923C",     // Orange-400
+  TECHNOLOGY: "#2DD4BF",  // Teal-400
+  DOCUMENT: "#94A3B8",    // Slate-400
+  CHUNK: "#64748B",       // Slate-500
+  OTHER: "#9CA3AF",       // Gray-400
+  document: "#94A3B8",
+  chunk: "#64748B",
 }
 
 const ENTITY_TYPES = [
@@ -58,6 +59,7 @@ interface ForceGraphNode extends GraphNode {
   y?: number;
   vx?: number;
   vy?: number;
+  val?: number; // Visual value/size
 }
 
 interface ForceGraphLink {
@@ -78,12 +80,13 @@ export function Insights() {
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 })
   const [searchQuery, setSearchQuery] = useState("")
   const [activeFilters, setActiveFilters] = useState<string[]>([])
-  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null)
+  const [selectedNode, setSelectedNode] = useState<ForceGraphNode | null>(null)
+  const [hoverNode, setHoverNode] = useState<ForceGraphNode | null>(null)
   const [forceGraphData, setForceGraphData] = useState<ForceGraphData | null>(null)
 
   // Fetch graph data
   const { stats, isLoading: statsLoading, refresh: refreshStats } = useGraphStats()
-  const { graphData, isLoading: graphLoading, error: graphError, refresh: refreshGraph } = useFullGraph(200)
+  const { graphData, isLoading: graphLoading, error: graphError, refresh: refreshGraph } = useFullGraph(300) // Increased limit
   const { searchGraph, graphData: searchResults, isLoading: searchLoading } = useGraphSearch()
 
   // Update dimensions on resize
@@ -100,7 +103,7 @@ export function Insights() {
     return () => window.removeEventListener("resize", updateDimensions)
   }, [])
 
-  // Transform graph data for react-force-graph
+  // Transform and filter graph data
   useEffect(() => {
     const sourceData = searchResults || graphData
     if (!sourceData) {
@@ -121,11 +124,38 @@ export function Insights() {
       link => nodeIds.has(link.source as string) && nodeIds.has(link.target as string)
     )
 
+    // Calculate node degrees (connections) for sizing
+    const nodeDegrees: Record<string, number> = {};
+    filteredLinks.forEach(link => {
+      const source = typeof link.source === 'object' ? (link.source as any).id : link.source;
+      const target = typeof link.target === 'object' ? (link.target as any).id : link.target;
+      nodeDegrees[source] = (nodeDegrees[source] || 0) + 1;
+      nodeDegrees[target] = (nodeDegrees[target] || 0) + 1;
+    });
+
     setForceGraphData({
-      nodes: filteredNodes.map(n => ({ ...n })),
+      nodes: filteredNodes.map(n => ({ 
+        ...n,
+        val: Math.max(2, Math.min(10, (nodeDegrees[n.id] || 0) * 0.8 + 2)) // Dynamic size
+      })),
       links: filteredLinks.map(l => ({ ...l }))
     })
   }, [graphData, searchResults, activeFilters])
+
+  // Get Neighbors for Highlight
+  const highlightedNodes = useMemo(() => {
+    const neighbors = new Set<string>();
+    if (hoverNode) {
+      neighbors.add(hoverNode.id);
+      forceGraphData?.links.forEach(link => {
+        const sourceId = typeof link.source === 'object' ? (link.source as any).id : link.source;
+        const targetId = typeof link.target === 'object' ? (link.target as any).id : link.target;
+        if (sourceId === hoverNode.id) neighbors.add(targetId);
+        if (targetId === hoverNode.id) neighbors.add(sourceId);
+      });
+    }
+    return neighbors;
+  }, [hoverNode, forceGraphData]);
 
   // Handle search
   const handleSearch = useCallback(async () => {
@@ -150,23 +180,9 @@ export function Insights() {
   }
 
   // Zoom controls
-  const handleZoomIn = () => {
-    if (graphRef.current) {
-      graphRef.current.zoom(graphRef.current.zoom() * 1.5, 400)
-    }
-  }
-
-  const handleZoomOut = () => {
-    if (graphRef.current) {
-      graphRef.current.zoom(graphRef.current.zoom() / 1.5, 400)
-    }
-  }
-
-  const handleFitView = () => {
-    if (graphRef.current) {
-      graphRef.current.zoomToFit(400, 50)
-    }
-  }
+  const handleZoomIn = () => graphRef.current?.zoom(graphRef.current.zoom() * 1.5, 400)
+  const handleZoomOut = () => graphRef.current?.zoom(graphRef.current.zoom() / 1.5, 400)
+  const handleFitView = () => graphRef.current?.zoomToFit(400, 50)
 
   // Refresh all data
   const handleRefresh = () => {
@@ -174,22 +190,14 @@ export function Insights() {
     refreshGraph()
   }
 
-  // Share graph
-  const handleShare = () => {
-    const url = window.location.href;
-    navigator.clipboard.writeText(url);
-    alert("Link copied to clipboard!");
-  }
-
   // Export graph data
   const handleExport = () => {
     if (!forceGraphData) return;
     const dataStr = JSON.stringify(forceGraphData, null, 2);
     const dataUri = 'data:application/json;charset=utf-8,'+ encodeURIComponent(dataStr);
-    const exportFileDefaultName = 'sage-knowledge-graph.json';
     const linkElement = document.createElement('a');
     linkElement.setAttribute('href', dataUri);
-    linkElement.setAttribute('download', exportFileDefaultName);
+    linkElement.setAttribute('download', 'sage-graph.json');
     linkElement.click();
   }
 
@@ -198,11 +206,11 @@ export function Insights() {
     setSelectedNode(node)
     if (graphRef.current) {
       graphRef.current.centerAt(node.x, node.y, 500)
-      graphRef.current.zoom(3, 500)
+      graphRef.current.zoom(4, 500)
     }
   }, [])
 
-  // Calculate entity counts from current data
+  // Calculate entity counts
   const entityCounts = forceGraphData?.nodes.reduce((acc, node) => {
     const type = node.type || "OTHER"
     acc[type] = (acc[type] || 0) + 1
@@ -213,284 +221,332 @@ export function Insights() {
   const hasData = forceGraphData && forceGraphData.nodes.length > 0
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">Knowledge Graph</h2>
-          <p className="text-muted-foreground">
-            Visualize relationships and entities across your knowledge base.
-          </p>
+    <div className="h-[calc(100vh-8rem)] flex flex-col gap-4">
+      {/* Header Toolbar */}
+      <div className="flex items-center justify-between px-1">
+        <div className="flex items-center gap-4">
+          <div>
+            <h2 className="text-xl font-bold tracking-tight">Knowledge Graph</h2>
+            <div className="text-xs text-muted-foreground flex gap-2">
+              <span>{stats?.total_nodes || 0} Entities</span>
+              <span>•</span>
+              <span>{stats?.total_relationships || 0} Connections</span>
+            </div>
+          </div>
+          
+          <div className="h-8 w-px bg-border/50 mx-2" />
+          
+          <div className="flex items-center gap-2">
+             <Input
+                placeholder="Search graph..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+                className="h-8 w-48 text-xs bg-background/50"
+              />
+              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={handleSearch} disabled={searchLoading}>
+                <Search className="w-4 h-4" />
+              </Button>
+              {searchQuery && (
+                <Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground" onClick={clearSearch}>
+                  <X className="w-4 h-4" />
+                </Button>
+              )}
+          </div>
         </div>
+
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" className="gap-2" onClick={handleRefresh}>
-            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
+          <Button variant="outline" size="sm" className="h-8 gap-2" onClick={handleRefresh}>
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh</span>
           </Button>
-          <Button variant="outline" size="sm" className="gap-2" onClick={handleShare}>
-            <Share2 className="w-4 h-4" />
-            Share
-          </Button>
-          <Button size="sm" className="gap-2" onClick={handleExport}>
-            <Box className="w-4 h-4" />
-            Export
+          <Button variant="outline" size="sm" className="h-8 gap-2" onClick={handleExport}>
+            <Box className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Export</span>
           </Button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Sidebar Controls */}
-        <div className="space-y-4">
-          {/* Search */}
-          <Card className="border-none bg-sidebar-accent/30 shadow-none">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">Search Entities</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="flex gap-2">
-                <Input
-                  placeholder="Search..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-                  className="h-8 text-sm"
-                />
-                <Button size="sm" variant="secondary" onClick={handleSearch} disabled={searchLoading}>
-                  <Search className="w-4 h-4" />
-                </Button>
-              </div>
-              {searchQuery && (
-                <Button size="sm" variant="ghost" className="w-full text-xs" onClick={clearSearch}>
-                  Clear Search
-                </Button>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Filters */}
-          <Card className="border-none bg-sidebar-accent/30 shadow-none">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">Entity Types</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                {ENTITY_TYPES.map(type => (
-                  <Badge 
-                    key={type} 
-                    variant={activeFilters.includes(type) ? "default" : "secondary"}
-                    className="cursor-pointer hover:bg-primary/20 transition-colors text-xs"
-                    style={{
-                      backgroundColor: activeFilters.includes(type) ? ENTITY_COLORS[type] : undefined,
-                      color: activeFilters.includes(type) ? "#000" : undefined
-                    }}
-                    onClick={() => toggleFilter(type)}
-                  >
-                    {type.toLowerCase()}
-                    {entityCounts[type] ? ` (${entityCounts[type]})` : ''}
-                  </Badge>
-                ))}
-              </div>
-              {activeFilters.length > 0 && (
-                <Button 
-                  size="sm" 
-                  variant="ghost" 
-                  className="w-full text-xs"
-                  onClick={() => setActiveFilters([])}
-                >
-                  Clear Filters
-                </Button>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Stats */}
-          <Card className="border-none bg-sidebar-accent/30 shadow-none">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">Graph Statistics</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {statsLoading ? (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  Loading stats...
-                </div>
-              ) : stats ? (
-                <div className="space-y-2 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Total Nodes</span>
-                    <span className="font-mono font-bold">{stats.total_nodes?.toLocaleString() || 0}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Relationships</span>
-                    <span className="font-mono font-bold">{stats.total_relationships?.toLocaleString() || 0}</span>
-                  </div>
-                  <div className="border-t pt-2 mt-2">
-                    {stats.node_counts && Object.entries(stats.node_counts).slice(0, 5).map(([key, value]) => (
-                      <div key={key} className="flex justify-between py-0.5">
-                        <span className="text-muted-foreground">{key}</span>
-                        <span className="font-mono">{(value as number).toLocaleString()}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="text-xs text-muted-foreground">No stats available</div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Selected Node */}
-          {selectedNode && (
-            <Card className="border-none bg-sidebar-accent/30 shadow-none">
-              <CardHeader className="pb-2 flex flex-row items-center justify-between">
-                <CardTitle className="text-sm font-semibold">Selected Entity</CardTitle>
-                <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={() => setSelectedNode(null)}>
-                  <X className="w-3 h-3" />
-                </Button>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <div 
-                    className="w-3 h-3 rounded-full" 
-                    style={{ backgroundColor: ENTITY_COLORS[selectedNode.type] || ENTITY_COLORS.OTHER }}
-                  />
-                  <span className="font-medium text-sm">{selectedNode.label}</span>
-                </div>
-                <Badge variant="secondary" className="text-xs">
-                  {selectedNode.type}
-                </Badge>
-                {selectedNode.metadata && Object.keys(selectedNode.metadata).length > 0 && (
-                  <div className="text-xs text-muted-foreground mt-2 space-y-1">
-                    {Object.entries(selectedNode.metadata).slice(0, 3).map(([key, value]) => (
-                      <div key={key} className="truncate">
-                        <span className="font-medium">{key}:</span> {String(value).slice(0, 50)}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          )}
-        </div>
-
-        {/* Main Graph View Area */}
-        <div className="lg:col-span-3">
-          <Card 
-            ref={containerRef}
-            className="border-none bg-sidebar-accent/50 shadow-none h-[600px] relative overflow-hidden"
-          >
-            {/* Graph Visualization */}
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 min-h-0">
+        {/* Main Graph View */}
+        <Card className="lg:col-span-3 border-none bg-black/5 dark:bg-black/20 shadow-inner overflow-hidden relative flex flex-col">
+          <div ref={containerRef} className="flex-1 w-full h-full">
             {hasData ? (
               <ForceGraph2D
                 ref={graphRef}
                 graphData={forceGraphData}
                 width={dimensions.width}
                 height={dimensions.height}
-                nodeLabel={(node: ForceGraphNode) => `${node.label} (${node.type})`}
-                nodeColor={(node: ForceGraphNode) => ENTITY_COLORS[node.type] || ENTITY_COLORS.OTHER}
+                nodeLabel={() => ""}
                 nodeRelSize={6}
-                nodeVal={(node: ForceGraphNode) => node.size || 1}
-                linkLabel={(link: ForceGraphLink) => link.label}
-                linkColor={() => "rgba(255,255,255,0.2)"}
-                linkWidth={(link: ForceGraphLink) => (link.weight || 1) * 0.5}
-                linkDirectionalParticles={2}
-                linkDirectionalParticleWidth={2}
-                linkDirectionalParticleSpeed={0.005}
-                onNodeClick={handleNodeClick}
+                
+                // Styling
                 backgroundColor="transparent"
+                linkColor={() => "rgba(100, 116, 139, 0.4)"} // Higher contrast links
+                linkWidth={(link: any) => highlightedNodes.has(link.source.id) && highlightedNodes.has(link.target.id) ? 2 : 1}
+                linkDirectionalParticles={2}
+                linkDirectionalParticleWidth={3}
+                linkDirectionalParticleColor={() => "#60A5FA"}
+                
+                // Custom Node Rendering
+                nodeCanvasObject={(node: any, ctx, globalScale) => {
+                  const isHover = node === hoverNode;
+                  const isSelected = node === selectedNode;
+                  const isNeighbor = highlightedNodes.has(node.id);
+                  const shouldHighlight = isHover || isSelected || (hoverNode && isNeighbor);
+                  const shouldDim = hoverNode && !shouldHighlight;
+
+                  const label = node.label;
+                  const fontSize = 12/globalScale;
+                  const radius = node.val ? node.val : 4;
+                  const color = ENTITY_COLORS[node.type] || ENTITY_COLORS.OTHER;
+                  
+                  // Glow effect for highlighted nodes
+                  if (shouldHighlight) {
+                    ctx.shadowColor = color;
+                    ctx.shadowBlur = 15;
+                  } else {
+                    ctx.shadowBlur = 0;
+                  }
+                  
+                  // Draw Node Circle
+                  ctx.beginPath();
+                  ctx.arc(node.x, node.y, radius, 0, 2 * Math.PI, false);
+                  ctx.fillStyle = shouldDim ? '#1e293b' : color; // Slate-800 for dimmed
+                  ctx.fill();
+                  
+                  // Reset shadow
+                  ctx.shadowBlur = 0;
+                  
+                  // Draw Border (White ring)
+                  ctx.strokeStyle = shouldHighlight ? '#fff' : 'rgba(255,255,255,0.4)';
+                  ctx.lineWidth = (shouldHighlight ? 2 : 1) / globalScale;
+                  ctx.stroke();
+
+                  // Selected indicator (extra ring)
+                  if (isSelected) {
+                    ctx.beginPath();
+                    ctx.arc(node.x, node.y, radius * 1.5, 0, 2 * Math.PI, false);
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+                    ctx.lineWidth = 1 / globalScale;
+                    ctx.stroke();
+                  }
+
+                  // Label Rendering
+                  const isImportant = (node.val || 0) > 4;
+                  const showLabel = shouldHighlight || globalScale > 2.5 || (isImportant && globalScale > 1.2);
+
+                  if (showLabel) { 
+                    ctx.font = `${shouldHighlight ? '600' : '500'} ${fontSize}px Inter, system-ui, sans-serif`;
+                    const textWidth = ctx.measureText(label).width;
+                    const bckgDimensions = [textWidth, fontSize].map(n => n + fontSize * 0.8); // More padding
+
+                    const labelX = node.x;
+                    const labelY = node.y + radius + fontSize/2 + 2;
+                    
+                    // Draw Rounded Rectangle (Pill shape)
+                    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'; // Slate-900 with opacity
+                    const x = labelX - bckgDimensions[0] / 2;
+                    const y = labelY - bckgDimensions[1] / 2;
+                    const w = bckgDimensions[0];
+                    const h = bckgDimensions[1];
+                    const r = 4; // Border radius
+
+                    ctx.beginPath();
+                    ctx.moveTo(x + r, y);
+                    ctx.lineTo(x + w - r, y);
+                    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+                    ctx.lineTo(x + w, y + h - r);
+                    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+                    ctx.lineTo(x + r, y + h);
+                    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+                    ctx.lineTo(x, y + r);
+                    ctx.quadraticCurveTo(x, y, x + r, y);
+                    ctx.closePath();
+                    ctx.fill();
+                    
+                    // Draw Text
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = '#fff';
+                    ctx.fillText(label, labelX, labelY);
+                  }
+                }}
+                
+                // Interaction
+                onNodeClick={handleNodeClick}
+                onNodeHover={(node: any) => {
+                  setHoverNode(node || null);
+                  containerRef.current!.style.cursor = node ? 'pointer' : 'default';
+                }}
                 cooldownTicks={100}
                 onEngineStop={() => graphRef.current?.zoomToFit(400, 50)}
+                d3Force={(d3: any) => {
+                  if (graphRef.current) {
+                    graphRef.current.d3Force('charge').strength(-300); // Stronger repulsion to reduce overlap
+                    graphRef.current.d3Force('link').distance(70);     // Longer links
+                  }
+                }}
               />
             ) : (
-              <div className="absolute inset-0 flex items-center justify-center">
-                <Network className="w-64 h-64 text-primary/10" />
+              <div className="absolute inset-0 flex items-center justify-center flex-col gap-4 text-muted-foreground/50">
+                <Network className="w-24 h-24" />
+                <p>No graph data to visualize</p>
               </div>
             )}
+          </div>
 
-            {/* Zoom Controls */}
-            <div className="absolute top-4 left-4 flex flex-col gap-2 z-10">
-              <Button variant="secondary" size="icon" className="w-8 h-8 rounded-lg shadow-lg" onClick={handleZoomIn}>
+          {/* Graph Controls Overlay */}
+          <div className="absolute bottom-4 right-4 flex flex-col gap-2">
+             <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleZoomIn}>
                 <ZoomIn className="w-4 h-4" />
-              </Button>
-              <Button variant="secondary" size="icon" className="w-8 h-8 rounded-lg shadow-lg" onClick={handleZoomOut}>
+             </Button>
+             <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleZoomOut}>
                 <ZoomOut className="w-4 h-4" />
-              </Button>
-              <Button variant="secondary" size="icon" className="w-8 h-8 rounded-lg shadow-lg" onClick={handleFitView}>
+             </Button>
+             <Button size="icon" variant="secondary" className="h-8 w-8 rounded-full shadow-lg opacity-80 hover:opacity-100" onClick={handleFitView}>
                 <Maximize2 className="w-4 h-4" />
-              </Button>
-            </div>
+             </Button>
+          </div>
 
-            {/* Legend */}
-            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 px-6 py-3 rounded-2xl bg-background/80 backdrop-blur-md border shadow-2xl flex items-center gap-6 z-10">
-              <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: ENTITY_COLORS.CONCEPT }} />
-                <span className="text-xs font-medium">Concepts</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: ENTITY_COLORS.PERSON }} />
-                <span className="text-xs font-medium">People</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: ENTITY_COLORS.ORGANIZATION }} />
-                <span className="text-xs font-medium">Organizations</span>
-              </div>
-              <div className="flex items-center gap-2 border-l pl-6">
-                <Activity className="w-4 h-4 text-emerald-500" />
-                <span className="text-xs font-bold font-mono">
-                  {forceGraphData?.nodes.length || 0} Nodes
-                </span>
-              </div>
-            </div>
-
-            {/* Loading State */}
-            {isLoading && (
-              <div className="absolute inset-0 flex items-center justify-center bg-background/50 backdrop-blur-sm z-20">
-                <div className="text-center space-y-4">
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-background border shadow-xl">
-                    <Loader2 className="w-6 h-6 text-primary animate-spin" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold">Loading Knowledge Graph</h3>
-                    <p className="text-sm text-muted-foreground">Fetching nodes and relationships...</p>
-                  </div>
+          {/* Legend Overlay */}
+          <div className="absolute bottom-4 left-4 bg-background/90 backdrop-blur px-3 py-2 rounded-lg border shadow-sm text-xs space-y-1.5 max-w-[200px]">
+             <div className="font-semibold mb-1 opacity-70">Entity Types</div>
+             {Object.entries(ENTITY_COLORS).slice(0, 6).map(([type, color]) => (
+                <div key={type} className="flex items-center gap-2">
+                   <div className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
+                   <span className="capitalize">{type.toLowerCase()}</span>
                 </div>
-              </div>
-            )}
+             ))}
+          </div>
+        </Card>
 
-            {/* Error State */}
-            {graphError && !isLoading && (
-              <div className="absolute inset-0 flex items-center justify-center bg-background/50 backdrop-blur-sm z-20">
-                <div className="text-center space-y-4">
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-destructive/10 border border-destructive/20 shadow-xl">
-                    <AlertCircle className="w-6 h-6 text-destructive" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold">Failed to Load Graph</h3>
-                    <p className="text-sm text-muted-foreground">{graphError}</p>
-                  </div>
-                  <Button size="sm" onClick={handleRefresh}>
-                    Try Again
-                  </Button>
+        {/* Sidebar */}
+        <div className="flex flex-col gap-4 min-h-0 overflow-y-auto pr-1">
+          {selectedNode ? (
+            <Card className="border-none bg-sidebar-accent/30 shadow-none animate-in slide-in-from-right-4 duration-200">
+              <CardHeader className="pb-2 flex flex-row items-center justify-between sticky top-0 bg-sidebar-accent/30 backdrop-blur z-10">
+                <div className="flex items-center gap-2">
+                   <MousePointer2 className="w-4 h-4 text-primary" />
+                   <CardTitle className="text-sm font-semibold">Selected Entity</CardTitle>
                 </div>
-              </div>
-            )}
+                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => setSelectedNode(null)}>
+                  <X className="w-3.5 h-3.5" />
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div>
+                  <h3 className="text-lg font-bold leading-tight">{selectedNode.label}</h3>
+                  <Badge className="mt-2" style={{ backgroundColor: ENTITY_COLORS[selectedNode.type] || ENTITY_COLORS.OTHER }}>
+                    {selectedNode.type}
+                  </Badge>
+                </div>
+                
+                {selectedNode.metadata?.content && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">Content Preview</div>
+                    <div className="text-xs bg-background/50 p-3 rounded-lg border border-border/50 max-h-60 overflow-y-auto whitespace-pre-wrap leading-relaxed font-mono">
+                      {selectedNode.metadata.content}
+                    </div>
+                  </div>
+                )}
+                
+                {selectedNode.metadata && Object.keys(selectedNode.metadata).length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">Properties</div>
+                    <div className="grid gap-2 text-xs bg-background/50 p-3 rounded-lg border border-border/50">
+                      {Object.entries(selectedNode.metadata)
+                        .filter(([key]) => key !== "content" && key !== "preview")
+                        .map(([key, value]) => (
+                        <div key={key} className="grid grid-cols-[1fr,2fr] gap-2">
+                          <span className="font-medium text-muted-foreground truncate" title={key}>{key}:</span>
+                          <span className="break-words">{String(value)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
-            {/* Empty State */}
-            {!isLoading && !graphError && !hasData && (
-              <div className="absolute inset-0 flex items-center justify-center z-20">
-                <div className="text-center space-y-4">
-                  <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-background border shadow-xl">
-                    <Network className="w-6 h-6 text-muted-foreground" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold">No Graph Data</h3>
-                    <p className="text-sm text-muted-foreground">
-                      Upload and process documents to build your knowledge graph.
-                    </p>
-                  </div>
+                <div className="flex gap-2 pt-2">
+                   <Button size="sm" className="w-full" variant="secondary" onClick={() => {
+                      setSearchQuery(selectedNode.label);
+                      handleSearch();
+                   }}>
+                      <Search className="w-3.5 h-3.5 mr-2" />
+                      Find Similar
+                   </Button>
                 </div>
-              </div>
-            )}
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="border-none bg-sidebar-accent/30 shadow-none">
+               <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold">Filters</CardTitle>
+               </CardHeader>
+               <CardContent>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ENTITY_TYPES.map(type => (
+                      <Badge 
+                        key={type} 
+                        variant={activeFilters.includes(type) ? "default" : "outline"}
+                        className="cursor-pointer hover:bg-primary/20 transition-colors text-[10px] py-0.5"
+                        style={{
+                          borderColor: activeFilters.includes(type) ? 'transparent' : ENTITY_COLORS[type],
+                          backgroundColor: activeFilters.includes(type) ? ENTITY_COLORS[type] : undefined,
+                          color: activeFilters.includes(type) ? "#000" : undefined
+                        }}
+                        onClick={() => toggleFilter(type)}
+                      >
+                        {type.toLowerCase()}
+                        {entityCounts[type] ? ` ${entityCounts[type]}` : ''}
+                      </Badge>
+                    ))}
+                  </div>
+                  {activeFilters.length > 0 && (
+                    <Button 
+                      size="sm" 
+                      variant="ghost" 
+                      className="w-full text-xs mt-3 h-7"
+                      onClick={() => setActiveFilters([])}
+                    >
+                      Reset Filters
+                    </Button>
+                  )}
+               </CardContent>
+            </Card>
+          )}
+
+          <Card className="border-none bg-sidebar-accent/30 shadow-none flex-1">
+             <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-semibold">Graph Metrics</CardTitle>
+             </CardHeader>
+             <CardContent className="space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                   <div className="bg-background/50 p-3 rounded-lg border border-border/50 text-center">
+                      <div className="text-2xl font-bold font-mono">{stats?.total_nodes || 0}</div>
+                      <div className="text-[10px] text-muted-foreground uppercase">Nodes</div>
+                   </div>
+                   <div className="bg-background/50 p-3 rounded-lg border border-border/50 text-center">
+                      <div className="text-2xl font-bold font-mono">{stats?.total_relationships || 0}</div>
+                      <div className="text-[10px] text-muted-foreground uppercase">Edges</div>
+                   </div>
+                </div>
+                
+                {stats?.node_counts && (
+                   <div className="space-y-2">
+                      <div className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">Top Entities</div>
+                      {Object.entries(stats.node_counts)
+                         .sort(([,a], [,b]) => (b as number) - (a as number))
+                         .slice(0, 5)
+                         .map(([key, value]) => (
+                         <div key={key} className="flex justify-between text-xs py-1 border-b border-border/30 last:border-0">
+                            <span>{key}</span>
+                            <span className="font-mono text-muted-foreground">{(value as number).toLocaleString()}</span>
+                         </div>
+                      ))}
+                   </div>
+                )}
+             </CardContent>
           </Card>
         </div>
       </div>

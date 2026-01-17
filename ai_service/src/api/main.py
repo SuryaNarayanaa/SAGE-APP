@@ -269,7 +269,7 @@ async def health_check():
     """
     Comprehensive health check endpoint.
 
-    Checks connectivity to all dependent services.
+    Checks connectivity to all dependent services and data consistency.
     """
     health = {"status": "healthy", "services": {}}
 
@@ -278,6 +278,19 @@ async def health_check():
         async with neo4j_client.session() as session:
             await session.run("RETURN 1")
         health["services"]["neo4j"] = {"status": "connected"}
+
+        # Run data consistency check
+        try:
+            consistency_report = await neo4j_client.get_data_consistency_report()
+            health["data_consistency"] = consistency_report
+            if not consistency_report.get("is_consistent", True):
+                health["status"] = "degraded"
+                health["warnings"] = health.get("warnings", [])
+                health["warnings"].append("Data consistency issues detected - run cleanup")
+        except Exception as e:
+            logger.warning(f"Data consistency check failed: {e}")
+            health["data_consistency"] = {"status": "check_failed", "error": str(e)}
+
     except Exception as e:
         health["services"]["neo4j"] = {"status": "disconnected", "error": str(e)}
         health["status"] = "degraded"
@@ -473,6 +486,59 @@ async def clear_cache():
     """Clear all caches."""
     await cache_manager.clear_all()
     return {"message": "All caches cleared"}
+
+
+@app.post("/maintenance/cleanup", tags=["system"])
+async def cleanup_orphaned_data():
+    """
+    Clean up orphaned data in the knowledge graph.
+
+    This maintenance endpoint removes:
+    - Chunks without parent documents
+    - Entities without MENTIONS relationships
+    - Stale source_document_id and source_chunk_id references
+
+    Should be run periodically or after failed document processing.
+    """
+    try:
+        cleanup_stats = await neo4j_client.cleanup_orphaned_data()
+        return {
+            "message": "Cleanup completed successfully",
+            "stats": cleanup_stats,
+            "total_cleaned": sum(cleanup_stats.values()),
+        }
+    except Exception as e:
+        logger.exception(f"Cleanup failed: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"error": "Cleanup failed", "detail": str(e)},
+        )
+
+
+@app.get("/maintenance/consistency", tags=["system"])
+async def check_data_consistency():
+    """
+    Check data consistency in the knowledge graph.
+
+    Returns a report of any orphaned or stale data that may need cleanup.
+    """
+    try:
+        report = await neo4j_client.get_data_consistency_report()
+        return {
+            "is_consistent": report["is_consistent"],
+            "report": report,
+            "recommendation": (
+                "No action needed"
+                if report["is_consistent"]
+                else "Run POST /maintenance/cleanup to fix issues"
+            ),
+        }
+    except Exception as e:
+        logger.exception(f"Consistency check failed: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"error": "Consistency check failed", "detail": str(e)},
+        )
 
 
 def run():

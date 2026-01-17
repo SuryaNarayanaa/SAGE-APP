@@ -125,7 +125,7 @@ async def get_document_graph(
                             color=ENTITY_COLORS[EntityType.CHUNK],
                             metadata={
                                 "page": chunk.get("page_number"),
-                                "preview": chunk.get("content", "")[:100],
+                                "content": chunk.get("content", ""),
                             },
                         )
                     )
@@ -275,6 +275,10 @@ async def get_entity_graph(
                                 type="chunk",
                                 size=0.5,
                                 color=ENTITY_COLORS[EntityType.CHUNK],
+                                metadata={
+                                    "content": related.get("content", ""),
+                                    "page": related.get("page_number"),
+                                },
                             )
                         )
 
@@ -544,6 +548,7 @@ async def get_full_graph(
                             color=ENTITY_COLORS[EntityType.CHUNK],
                             metadata={
                                 "page": node.get("page_number"),
+                                "content": node.get("content", ""),
                             },
                         )
                     )

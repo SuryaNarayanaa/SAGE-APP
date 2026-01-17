@@ -226,7 +226,7 @@ class EntityExtractor:
 
         async def extract_with_limit(idx: int, text: str):
             async with semaphore:
-                chunk_id = f"{source_document_id}_{idx}" if source_document_id else str(idx)
+                chunk_id = f"{source_document_id}_chunk_{idx}" if source_document_id else str(idx)
                 return await self.extract_entities(text, source_document_id, chunk_id)
 
         tasks = [extract_with_limit(idx, text) for idx, text in enumerate(texts)]

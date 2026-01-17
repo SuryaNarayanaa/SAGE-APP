@@ -186,7 +186,18 @@ class GraphBuilder:
 
         except Exception as e:
             logger.exception(f"Error building knowledge graph: {e}")
-            await self.neo4j.update_document_status(document_id, status="failed")
+            # Rollback: Delete partially created document and all associated data
+            try:
+                logger.warning(f"Rolling back partial data for document: {document_id}")
+                await self.neo4j.delete_document(document_id)
+                logger.info(f"Rollback completed for document: {document_id}")
+            except Exception as rollback_error:
+                # If rollback fails, at least mark the document as failed
+                logger.error(f"Rollback failed for document {document_id}: {rollback_error}")
+                try:
+                    await self.neo4j.update_document_status(document_id, status="failed")
+                except Exception:
+                    pass  # Document may not exist if creation itself failed
             raise
 
     async def _create_relationship_from_triple(
