@@ -1,13 +1,13 @@
 """
-Embedding generation module using Sentence Transformers.
-Generates vector embeddings for text chunks for similarity search.
+Embedding generation module with Jina AI API (primary) and Sentence Transformers (fallback).
+Uses Jina AI's FREE tier (10M tokens/month) for high-quality embeddings via API.
+Falls back to local Sentence Transformers if Jina is unavailable.
 """
 
 import asyncio
 from typing import Optional
 import logging
 
-from sentence_transformers import SentenceTransformer
 import numpy as np
 
 from ..config.settings import settings
@@ -19,46 +19,95 @@ logger = logging.getLogger(__name__)
 
 class EmbeddingGenerator:
     """
-    Generates embeddings for text using Sentence Transformers.
-    Supports batch processing and caching.
+    Generates embeddings using Jina AI API (primary) or Sentence Transformers (fallback).
+    
+    Priority:
+    1. Jina AI API (FREE 10M tokens/month, high quality)
+    2. Local Sentence Transformers (unlimited, offline)
     """
 
-    def __init__(self, model_name: str = None, device: str = "cpu", normalize: bool = True):
+    def __init__(
+        self,
+        model_name: str = None,
+        device: str = "cpu",
+        normalize: bool = True,
+        prefer_api: bool = True,
+    ):
         """
         Initialize embedding generator.
 
         Args:
-            model_name: Sentence transformer model name
-            device: Device to run model on ('cpu', 'cuda', 'mps')
+            model_name: Sentence transformer model name (for fallback)
+            device: Device to run local model on ('cpu', 'cuda', 'mps')
             normalize: Whether to L2 normalize embeddings
+            prefer_api: Whether to prefer Jina API over local (default: True)
         """
         self.model_name = model_name or settings.embedding_model
         self.device = device
         self.normalize = normalize
-        self._model = None
+        self.prefer_api = prefer_api
+        self._local_model = None
+        self._jina_client = None
+        self._use_jina: Optional[bool] = None  # Will be determined on first use
 
     @property
-    def model(self) -> SentenceTransformer:
-        """Lazy-load the embedding model."""
-        if self._model is None:
-            logger.info(f"Loading embedding model: {self.model_name}")
+    def jina_client(self):
+        """Lazy-load the Jina embedding client."""
+        if self._jina_client is None:
+            from .jina_embeddings import JinaEmbeddingGenerator
+            self._jina_client = JinaEmbeddingGenerator()
+        return self._jina_client
+
+    @property
+    def local_model(self):
+        """Lazy-load the local Sentence Transformer model."""
+        if self._local_model is None:
+            from sentence_transformers import SentenceTransformer
+            logger.info(f"Loading local embedding model: {self.model_name}")
             try:
-                # Try loading with local_files_only=True first to avoid HF timeouts
-                self._model = SentenceTransformer(
+                self._local_model = SentenceTransformer(
                     self.model_name, device=self.device, trust_remote_code=True
                 )
             except Exception as e:
-                logger.warning(
-                    f"Failed to load model locally or from cache: {e}. Attempting download..."
-                )
-                # Fallback to normal loading (will try to download)
-                self._model = SentenceTransformer(self.model_name, device=self.device)
-        return self._model
+                logger.warning(f"Failed to load model locally: {e}. Attempting download...")
+                self._local_model = SentenceTransformer(self.model_name, device=self.device)
+        return self._local_model
+
+    async def _should_use_jina(self) -> bool:
+        """Determine if Jina API should be used."""
+        if self._use_jina is not None:
+            return self._use_jina
+        
+        if not self.prefer_api:
+            self._use_jina = False
+            return False
+        
+        # Check if Jina API key is configured and API is available
+        if settings.jina_api_key:
+            try:
+                is_available = await self.jina_client.is_available()
+                self._use_jina = is_available
+                if is_available:
+                    logger.info("Using Jina AI API for embeddings (FREE tier)")
+                else:
+                    logger.warning("Jina API not available, falling back to local model")
+            except Exception as e:
+                logger.warning(f"Jina API check failed: {e}, falling back to local model")
+                self._use_jina = False
+        else:
+            logger.info("Jina API key not configured, using local Sentence Transformers")
+            self._use_jina = False
+        
+        return self._use_jina
 
     @property
     def dimensions(self) -> int:
-        """Get embedding dimensions."""
-        return self.model.get_sentence_embedding_dimension()
+        """Get embedding dimensions based on active provider."""
+        # If we know we're using Jina, return Jina dimensions
+        if self._use_jina is True:
+            return settings.jina_embedding_dimensions
+        # Otherwise return local model dimensions
+        return settings.embedding_dimensions
 
     async def embed_text(self, text: str) -> list[float]:
         """
@@ -70,8 +119,15 @@ class EmbeddingGenerator:
         Returns:
             Embedding as list of floats
         """
+        if await self._should_use_jina():
+            try:
+                return await self.jina_client.embed_text(text)
+            except Exception as e:
+                logger.warning(f"Jina embedding failed, falling back to local: {e}")
+        
+        # Local fallback
         embedding = await asyncio.to_thread(
-            self.model.encode, text, normalize_embeddings=self.normalize
+            self.local_model.encode, text, normalize_embeddings=self.normalize
         )
         return embedding.tolist()
 
@@ -89,8 +145,15 @@ class EmbeddingGenerator:
         if not texts:
             return []
 
+        if await self._should_use_jina():
+            try:
+                return await self.jina_client.embed_texts(texts, batch_size)
+            except Exception as e:
+                logger.warning(f"Jina batch embedding failed, falling back to local: {e}")
+
+        # Local fallback
         embeddings = await asyncio.to_thread(
-            self.model.encode,
+            self.local_model.encode,
             texts,
             batch_size=batch_size,
             normalize_embeddings=self.normalize,

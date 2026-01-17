@@ -1,9 +1,12 @@
 """
 OpenRouter LLM client wrapper.
 Provides async interface for OpenRouter API inference with support for multiple models.
+Includes vision OCR capability using free vision models for PDF/image text extraction.
 """
 
 import asyncio
+import base64
+from pathlib import Path
 from typing import Optional, AsyncIterator
 import logging
 
@@ -23,6 +26,8 @@ OPENROUTER_MODELS = {
     "google/gemma-3-1b-it:free": "Gemma 3 1B (Free)",
     "meta-llama/llama-3.2-3b-instruct:free": "Llama 3.2 3B (Free)",
     "qwen/qwen3-4b:free": "Qwen 3 4B (Free)",
+    # Free Vision models
+    "allenai/molmo-2-8b:free": "Molmo2 8B Vision (Free)",
     # Paid models (popular)
     "anthropic/claude-sonnet-4": "Claude Sonnet 4",
     "anthropic/claude-3.5-sonnet": "Claude 3.5 Sonnet",
@@ -273,6 +278,161 @@ class OpenRouterClient:
     def get_popular_models() -> dict[str, str]:
         """Get dict of popular model IDs to display names."""
         return OPENROUTER_MODELS.copy()
+
+    async def extract_text_from_image(
+        self,
+        image_data: bytes,
+        image_format: str = "png",
+        prompt: str = None,
+        model: str = None,
+    ) -> str:
+        """
+        Extract text from an image using vision model (OCR).
+
+        Args:
+            image_data: Raw image bytes
+            image_format: Image format (png, jpg, jpeg, webp)
+            prompt: Custom prompt for extraction (default: OCR prompt)
+            model: Vision model to use (default: settings.openrouter_vision_model)
+
+        Returns:
+            Extracted text from the image
+        """
+        vision_model = model or settings.openrouter_vision_model
+        
+        # Default OCR prompt
+        if prompt is None:
+            prompt = (
+                "Extract ALL text from this image exactly as it appears. "
+                "Preserve the original formatting, structure, paragraphs, and layout. "
+                "Include all headings, bullet points, tables, and any other text elements. "
+                "If there are tables, format them clearly. "
+                "Do not add any commentary or descriptions - only output the extracted text."
+            )
+
+        # Encode image to base64
+        base64_image = base64.b64encode(image_data).decode("utf-8")
+        data_url = f"data:image/{image_format};base64,{base64_image}"
+
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": data_url},
+                    },
+                ],
+            }
+        ]
+
+        try:
+            response = await self.client.post(
+                "/chat/completions",
+                json={
+                    "model": vision_model,
+                    "messages": messages,
+                    "max_tokens": 4096,
+                    "temperature": 0.1,  # Low temp for accurate OCR
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            if "choices" in data and len(data["choices"]) > 0:
+                return data["choices"][0]["message"]["content"]
+            else:
+                raise ValueError(f"Unexpected response format: {data}")
+
+        except httpx.HTTPStatusError as e:
+            logger.error(f"Vision OCR error: {e.response.status_code} - {e.response.text}")
+            raise
+        except Exception as e:
+            logger.error(f"Vision OCR failed: {e}")
+            raise
+
+    async def extract_text_from_pdf_page(
+        self,
+        page_image_data: bytes,
+        page_number: int = 1,
+        image_format: str = "png",
+    ) -> str:
+        """
+        Extract text from a PDF page rendered as image.
+
+        Args:
+            page_image_data: PDF page rendered as image bytes
+            page_number: Page number for context
+            image_format: Image format (png recommended for quality)
+
+        Returns:
+            Extracted text from the PDF page
+        """
+        prompt = (
+            f"This is page {page_number} of a PDF document. "
+            "Extract ALL text from this page exactly as it appears. "
+            "Preserve the original formatting, structure, paragraphs, headers, and layout. "
+            "Include all headings, bullet points, numbered lists, tables, and any other text elements. "
+            "If there are tables, format them as markdown tables. "
+            "If there are equations or formulas, represent them clearly. "
+            "Do not add any commentary - only output the extracted text content."
+        )
+        return await self.extract_text_from_image(
+            page_image_data, image_format=image_format, prompt=prompt
+        )
+
+    async def extract_text_from_pdf(
+        self,
+        pdf_path: str | Path,
+        dpi: int = 150,
+        max_pages: int = None,
+    ) -> list[dict]:
+        """
+        Extract text from all pages of a PDF using vision OCR.
+
+        Args:
+            pdf_path: Path to PDF file
+            dpi: Resolution for rendering pages (higher = better quality but slower)
+            max_pages: Maximum pages to process (None for all)
+
+        Returns:
+            List of dicts with 'page', 'text' for each page
+        """
+        import fitz  # PyMuPDF
+        from io import BytesIO
+
+        results = []
+        doc = fitz.open(str(pdf_path))
+
+        try:
+            total_pages = doc.page_count
+            pages_to_process = min(total_pages, max_pages) if max_pages else total_pages
+
+            for page_num in range(pages_to_process):
+                page = doc[page_num]
+                
+                # Render page to image
+                mat = fitz.Matrix(dpi / 72, dpi / 72)  # Scale for DPI
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                
+                # Convert to PNG bytes
+                img_bytes = pix.tobytes("png")
+
+                try:
+                    text = await self.extract_text_from_pdf_page(
+                        img_bytes, page_number=page_num + 1, image_format="png"
+                    )
+                    results.append({"page": page_num + 1, "text": text.strip()})
+                    logger.info(f"OCR extracted text from page {page_num + 1}/{pages_to_process}")
+                except Exception as e:
+                    logger.error(f"OCR failed for page {page_num + 1}: {e}")
+                    results.append({"page": page_num + 1, "text": "", "error": str(e)})
+
+        finally:
+            doc.close()
+
+        return results
 
 
 # Default instance (uses settings)

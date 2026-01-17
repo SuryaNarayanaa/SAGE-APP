@@ -41,9 +41,24 @@ class Settings(BaseSettings):
         default="nomic-embed-text", description="Ollama model for embeddings"
     )
 
-    # Sentence Transformers Embedding Model
+    # Jina AI Embedding Configuration (FREE tier: 10M tokens/month)
+    jina_api_key: str = Field(default="", description="Jina AI API key for embeddings")
+    jina_embedding_model: str = Field(
+        default="jina-embeddings-v3", description="Jina AI embedding model"
+    )
+    jina_embedding_dimensions: int = Field(
+        default=1024, description="Jina embedding dimensions (v3: 1024, v4: 2048)"
+    )
+
+    # OpenRouter Vision OCR Model (FREE)
+    openrouter_vision_model: str = Field(
+        default="allenai/molmo-2-8b:free",
+        description="OpenRouter vision model for OCR (default: Molmo2 8B free)",
+    )
+
+    # Sentence Transformers Embedding Model (local fallback)
     embedding_model: str = Field(
-        default="all-MiniLM-L6-v2", description="Sentence transformer model"
+        default="all-MiniLM-L6-v2", description="Sentence transformer model (local fallback)"
     )
     embedding_dimensions: int = Field(default=384, description="Embedding vector dimensions")
 
