@@ -4,13 +4,13 @@ Supports various audio formats including MP3, WAV, FLAC, etc.
 """
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Optional
-import logging
 
 try:
-    from pydub import AudioSegment
     import whisper
+    from pydub import AudioSegment
 
     _audio_deps_available = True
 except ImportError:
@@ -18,8 +18,7 @@ except ImportError:
     whisper = None
     _audio_deps_available = False
 
-from .base import BaseParser, ParserResult, ParsedContent, ContentType
-
+from .base import BaseParser, ContentType, ParsedContent, ParserResult
 
 logger = logging.getLogger(__name__)
 

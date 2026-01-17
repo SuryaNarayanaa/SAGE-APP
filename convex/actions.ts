@@ -1,11 +1,34 @@
 import { v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { internal, api } from "./_generated/api";
+import { Id } from "./_generated/dataModel";
 
 // Configuration for Python AI service
 // Note: In Convex actions, environment variables should be accessed via process.env
 // but we need to handle the case where it might not be available
 const AI_SERVICE_URL = "http://localhost:8000";
+
+// Type definitions for AI service responses
+interface ProcessUrlResponse {
+  success: boolean;
+  message?: string;
+  chunk_count?: number;
+  entity_count?: number;
+}
+
+interface ProcessResponse {
+  success: boolean;
+  message?: string;
+}
+
+interface TriggerProcessingResult {
+  success: boolean;
+  jobId?: string;
+  documentId: string;
+  message?: string;
+  chunkCount?: number;
+  entityCount?: number;
+}
 
 /**
  * Trigger document processing in Python AI service
@@ -15,7 +38,7 @@ export const triggerDocumentProcessing = action({
     documentId: v.id("documents"),
     processingType: v.optional(v.string()), // "full", "parsing", "embedding", "entities"
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<TriggerProcessingResult> => {
     try {
       // Get document details
       const document = await ctx.runQuery(api.documents.getDocument, {
@@ -34,12 +57,12 @@ export const triggerDocumentProcessing = action({
 
       // For URL-based documents (web, youtube), use process-url endpoint
       if (document.fileType === "web" || document.fileType === "youtube") {
-        const url = document.metadata?.url;
+        const url: string | undefined = document.metadata?.url;
         if (!url) {
           throw new Error("URL not found in document metadata");
         }
 
-        const response = await fetch(`${AI_SERVICE_URL}/ingest/process-url`, {
+        const response: Response = await fetch(`${AI_SERVICE_URL}/ingest/process-url`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -55,7 +78,7 @@ export const triggerDocumentProcessing = action({
           throw new Error(`AI service error: ${errorText}`);
         }
 
-        const result = await response.json();
+        const result: ProcessUrlResponse = await response.json();
 
         // Update document status
         await ctx.runMutation(api.documents.updateStatus, {
@@ -258,6 +281,26 @@ export const searchDocuments = action({
   },
 });
 
+// Type for chunk data
+interface ChunkData {
+  _id: string;
+  content: string;
+}
+
+// Type for entity extraction response
+interface EntityExtractionResponse {
+  entities?: Array<{
+    name: string;
+    type: string;
+    chunk_ids?: string[];
+  }>;
+}
+
+interface ExtractEntitiesResult {
+  success: boolean;
+  entityCount: number;
+}
+
 /**
  * Extract entities from a document using AI
  */
@@ -266,7 +309,7 @@ export const extractEntities = internalAction({
     documentId: v.id("documents"),
     chunkIds: v.optional(v.array(v.id("chunks"))),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<ExtractEntitiesResult> => {
     try {
       // Get document and chunks
       const document = await ctx.runQuery(api.documents.getDocument, {
@@ -277,19 +320,19 @@ export const extractEntities = internalAction({
         throw new Error("Document not found");
       }
 
-      const chunks = await ctx.runQuery(api.chunks.getDocumentChunks, {
+      const chunks: ChunkData[] = await ctx.runQuery(api.chunks.getDocumentChunks, {
         documentId: args.documentId,
       });
 
       // Call Python AI service for entity extraction
-      const response = await fetch(`${AI_SERVICE_URL}/graph/extract-entities`, {
+      const response: Response = await fetch(`${AI_SERVICE_URL}/graph/extract-entities`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
           document_id: args.documentId,
-          chunks: chunks.map((chunk: any) => ({
+          chunks: chunks.map((chunk: ChunkData) => ({
             id: chunk._id,
             content: chunk.content,
           })),
@@ -301,16 +344,16 @@ export const extractEntities = internalAction({
         throw new Error(`AI service error: ${errorText}`);
       }
 
-      const result = await response.json();
+      const result: EntityExtractionResponse = await response.json();
 
       // Store extracted entities
       if (result.entities && result.entities.length > 0) {
         await ctx.runMutation(internal.internal.createEntities, {
-          entities: result.entities.map((e: any) => ({
+          entities: result.entities.map((e) => ({
             name: e.name,
             entityType: e.type,
             documentId: args.documentId,
-            chunkIds: e.chunk_ids || [],
+            chunkIds: (e.chunk_ids || []).map((id) => id as Id<"chunks">),
           })),
         });
       }

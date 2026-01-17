@@ -3,18 +3,16 @@ Video parser that extracts audio and transcribes using Whisper.
 Also supports frame extraction for visual content analysis.
 """
 
-import asyncio
+import logging
+import os
+import tempfile
 from pathlib import Path
 from typing import Optional
-import logging
-import tempfile
-import os
 
 from moviepy import VideoFileClip
 
-from .base import BaseParser, ParserResult, ParsedContent, ContentType
 from .audio_parser import AudioParser
-
+from .base import BaseParser, ContentType, ParsedContent, ParserResult
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +75,7 @@ class VideoParser(BaseParser):
         try:
             path = Path(source)
             if not await self.validate(path):
-                return ParserResult(
-                    success=False, error=f"Invalid video file: {source}"
-                )
+                return ParserResult(success=False, error=f"Invalid video file: {source}")
 
             # Extract video metadata
             clip = VideoFileClip(str(path))
@@ -95,6 +91,33 @@ class VideoParser(BaseParser):
                 temp_audio_path = temp_audio.name
 
             try:
+                # Check if video has audio track
+                if clip.audio is None:
+                    logger.warning(f"Video has no audio track: {path}")
+                    clip.close()
+
+                    # Return metadata only for silent videos
+                    contents = [
+                        ParsedContent(
+                            content="[Video has no audio track - visual content only]",
+                            content_type=ContentType.VIDEO,
+                            source_path=str(path),
+                            metadata={"note": "silent_video"},
+                        )
+                    ]
+
+                    # Still extract frames if enabled
+                    extracted_frames = []
+                    if self.extract_frames:
+                        extracted_frames = await self._extract_frames(
+                            path, video_metadata["duration"]
+                        )
+
+                    video_metadata["extracted_frames"] = len(extracted_frames)
+                    video_metadata["has_audio"] = False
+
+                    return ParserResult(success=True, contents=contents, metadata=video_metadata)
+
                 # Extract audio track
                 logger.info(f"Extracting audio from video: {path}")
                 clip.audio.write_audiofile(temp_audio_path, verbose=False, logger=None)
@@ -125,9 +148,7 @@ class VideoParser(BaseParser):
                 # Extract frames if enabled
                 extracted_frames = []
                 if self.extract_frames:
-                    extracted_frames = await self._extract_frames(
-                        path, video_metadata["duration"]
-                    )
+                    extracted_frames = await self._extract_frames(path, video_metadata["duration"])
 
                 metadata = {
                     **video_metadata,

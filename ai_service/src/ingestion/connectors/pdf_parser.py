@@ -4,18 +4,15 @@ Supports text, images, and table extraction with page-level tracking.
 Uses FREE OpenRouter Molmo2 8B vision model for scanned PDF OCR.
 """
 
-import asyncio
+import logging
 import re
 from pathlib import Path
-from typing import Optional
-import logging
 
 import fitz  # PyMuPDF
 import pymupdf4llm
 
-from .base import BaseParser, ParserResult, ParsedContent, ContentType
 from ...config.settings import settings
-
+from .base import BaseParser, ContentType, ParsedContent, ParserResult
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +24,10 @@ class PDFParser(BaseParser):
     content_type = ContentType.PDF
 
     # Patterns that indicate image-only/scanned content (not real text)
-    IMAGE_PATTERN = re.compile(r"^!\[.*?\]\(.*?\.(png|jpg|jpeg|gif|webp|bmp|tiff)\)$", re.IGNORECASE)
-    
+    IMAGE_PATTERN = re.compile(
+        r"^!\[.*?\]\(.*?\.(png|jpg|jpeg|gif|webp|bmp|tiff)\)$", re.IGNORECASE
+    )
+
     # Minimum text ratio to consider extraction successful
     MIN_TEXT_RATIO = 0.1  # At least 10% of pages should have real text
 
@@ -196,7 +195,7 @@ class PDFParser(BaseParser):
     def _needs_ocr(self, contents: list[ParsedContent]) -> bool:
         """
         Check if extracted content appears to be from a scanned PDF.
-        
+
         Indicators of scanned/image-based PDF:
         - Most content is just image references (![...](...png))
         - Very little actual text extracted
@@ -204,22 +203,22 @@ class PDFParser(BaseParser):
         """
         if not contents:
             return True  # No content extracted, likely needs OCR
-        
+
         total_pages = len(contents)
         pages_with_real_text = 0
-        
+
         for content in contents:
             text = content.content.strip()
-            
+
             # Skip if empty
             if not text:
                 continue
-            
+
             # Check if content is mostly image references
             lines = text.split("\n")
             image_lines = 0
             text_lines = 0
-            
+
             for line in lines:
                 line = line.strip()
                 if not line:
@@ -229,21 +228,21 @@ class PDFParser(BaseParser):
                     image_lines += 1
                 elif len(line) > 10:  # Meaningful text line
                     text_lines += 1
-            
+
             # Page has real text if more text lines than image lines
             if text_lines > image_lines and text_lines > 2:
                 pages_with_real_text += 1
-        
+
         # Need OCR if less than 10% of pages have real text
         text_ratio = pages_with_real_text / max(total_pages, 1)
         needs_ocr = text_ratio < self.MIN_TEXT_RATIO
-        
+
         if needs_ocr:
             logger.info(
                 f"PDF OCR check: {pages_with_real_text}/{total_pages} pages have real text "
                 f"(ratio: {text_ratio:.2%}), needs OCR: {needs_ocr}"
             )
-        
+
         return needs_ocr
 
     async def _extract_with_ocr(self, path: Path) -> list[ParsedContent]:
@@ -252,31 +251,31 @@ class PDFParser(BaseParser):
         Uses the FREE Molmo2 8B vision model.
         """
         from ...generation.openrouter_client import OpenRouterClient
-        
+
         # Check if OpenRouter API key is configured
         if not settings.openrouter_api_key:
             logger.warning("OpenRouter API key not configured, cannot use vision OCR")
             return []
-        
+
         contents = []
         client = OpenRouterClient()
-        
+
         try:
             # Use the vision OCR method
             ocr_results = await client.extract_text_from_pdf(
                 pdf_path=path,
                 dpi=self.ocr_dpi,
             )
-            
+
             for result in ocr_results:
                 text = result.get("text", "").strip()
                 if not text or result.get("error"):
                     continue
-                
+
                 cleaned_text = self.clean_text(text)
                 if not cleaned_text:
                     continue
-                
+
                 content = ParsedContent(
                     content=cleaned_text,
                     content_type=ContentType.PDF,
@@ -289,12 +288,12 @@ class PDFParser(BaseParser):
                     },
                 )
                 contents.append(content)
-            
+
             logger.info(f"Vision OCR extracted text from {len(contents)} pages")
-            
+
         except Exception as e:
             logger.error(f"Vision OCR failed: {e}")
         finally:
             await client.close()
-        
+
         return contents

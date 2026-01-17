@@ -5,14 +5,13 @@ Falls back to local Sentence Transformers if Jina is unavailable.
 """
 
 import asyncio
-from typing import Optional
 import logging
+from typing import Optional
 
 import numpy as np
 
 from ..config.settings import settings
 from .chunking import Chunk
-
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +19,7 @@ logger = logging.getLogger(__name__)
 class EmbeddingGenerator:
     """
     Generates embeddings using Jina AI API (primary) or Sentence Transformers (fallback).
-    
+
     Priority:
     1. Jina AI API (FREE 10M tokens/month, high quality)
     2. Local Sentence Transformers (unlimited, offline)
@@ -55,6 +54,7 @@ class EmbeddingGenerator:
         """Lazy-load the Jina embedding client."""
         if self._jina_client is None:
             from .jina_embeddings import JinaEmbeddingGenerator
+
             self._jina_client = JinaEmbeddingGenerator()
         return self._jina_client
 
@@ -63,6 +63,7 @@ class EmbeddingGenerator:
         """Lazy-load the local Sentence Transformer model."""
         if self._local_model is None:
             from sentence_transformers import SentenceTransformer
+
             logger.info(f"Loading local embedding model: {self.model_name}")
             try:
                 self._local_model = SentenceTransformer(
@@ -77,11 +78,11 @@ class EmbeddingGenerator:
         """Determine if Jina API should be used."""
         if self._use_jina is not None:
             return self._use_jina
-        
+
         if not self.prefer_api:
             self._use_jina = False
             return False
-        
+
         # Check if Jina API key is configured and API is available
         if settings.jina_api_key:
             try:
@@ -97,7 +98,7 @@ class EmbeddingGenerator:
         else:
             logger.info("Jina API key not configured, using local Sentence Transformers")
             self._use_jina = False
-        
+
         return self._use_jina
 
     @property
@@ -124,7 +125,7 @@ class EmbeddingGenerator:
                 return await self.jina_client.embed_text(text)
             except Exception as e:
                 logger.warning(f"Jina embedding failed, falling back to local: {e}")
-        
+
         # Local fallback
         embedding = await asyncio.to_thread(
             self.local_model.encode, text, normalize_embeddings=self.normalize

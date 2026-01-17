@@ -3,26 +3,27 @@ Knowledge graph builder that orchestrates the construction of the graph.
 Coordinates entity extraction, chunk storage, and relationship creation.
 """
 
-import asyncio
-from typing import Optional
 import logging
-import uuid
+from typing import Optional
 
-from ..processing.chunking import Chunk, TextChunker, chunker
-from ..processing.embeddings import EmbeddingGenerator, embedding_generator
 from ..ingestion.connectors.base import ParserResult
+from ..processing.chunking import (
+    ChunkingStrategy,
+    SemanticChunker,
+    TextChunker,
+    get_chunker,
+)
+from ..processing.embeddings import EmbeddingGenerator, embedding_generator
+from .entity_extractor import EntityExtractor, entity_extractor
 from .models import (
-    Entity,
     ContentChunk,
-    SourceDocument,
-    Triple,
+    Entity,
     Relationship,
     RelationType,
-    EntityType,
+    SourceDocument,
+    Triple,
 )
 from .neo4j_client import Neo4jClient, neo4j_client
-from .entity_extractor import EntityExtractor, entity_extractor
-
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +37,10 @@ class GraphBuilder:
     def __init__(
         self,
         neo4j: Neo4jClient = None,
-        chunker: TextChunker = None,
+        chunker: TextChunker | SemanticChunker = None,
         embedder: EmbeddingGenerator = None,
         extractor: EntityExtractor = None,
+        chunking_strategy: ChunkingStrategy = ChunkingStrategy.PARAGRAPH,
     ):
         """
         Initialize graph builder.
@@ -48,11 +50,13 @@ class GraphBuilder:
             chunker: Text chunker instance
             embedder: Embedding generator instance
             extractor: Entity extractor instance
+            chunking_strategy: Strategy for text chunking
         """
         self.neo4j = neo4j or neo4j_client
-        self.chunker = chunker or globals()["chunker"]
+        self.chunker = chunker or get_chunker(chunking_strategy)
         self.embedder = embedder or embedding_generator
         self.extractor = extractor or entity_extractor
+        self.chunking_strategy = chunking_strategy
 
     async def build_from_parser_result(
         self,
@@ -104,14 +108,24 @@ class GraphBuilder:
         try:
             # Process content into chunks
             all_chunks = []
+            use_semantic = self.chunking_strategy == ChunkingStrategy.SEMANTIC
 
             for content in result.contents:
-                chunks = self.chunker.chunk_text(
-                    text=content.content,
-                    source_id=content.source_path,
-                    document_id=document_id,
-                    page_number=content.page_number,
-                )
+                # Use async chunking for semantic, sync for others
+                if use_semantic and hasattr(self.chunker, "chunk_text"):
+                    chunks = await self.chunker.chunk_text(
+                        text=content.content,
+                        source_id=content.source_path,
+                        document_id=document_id,
+                        page_number=content.page_number,
+                    )
+                else:
+                    chunks = self.chunker.chunk_text(
+                        text=content.content,
+                        source_id=content.source_path,
+                        document_id=document_id,
+                        page_number=content.page_number,
+                    )
 
                 # Add timestamp info for audio/video
                 if content.timestamp_start is not None:

@@ -5,9 +5,9 @@ Defines the common interface for parsing different file types.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Optional, Any
-from pathlib import Path
 from enum import Enum
+from pathlib import Path
+from typing import Optional
 
 
 class ContentType(Enum):

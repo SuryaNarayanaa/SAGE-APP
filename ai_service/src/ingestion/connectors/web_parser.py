@@ -3,17 +3,14 @@ Web parser for scraping and extracting content from web pages.
 Uses BeautifulSoup for HTML parsing and content extraction.
 """
 
-import asyncio
-from pathlib import Path
-from typing import Optional
 import logging
 import re
+from pathlib import Path
 
 import httpx
 from bs4 import BeautifulSoup
 
-from .base import BaseParser, ParserResult, ParsedContent, ContentType
-
+from .base import BaseParser, ContentType, ParsedContent, ParserResult
 
 logger = logging.getLogger(__name__)
 
@@ -128,9 +125,7 @@ class WebParser(BaseParser):
 
         except httpx.HTTPStatusError as e:
             logger.error(f"HTTP error fetching {source}: {e}")
-            return ParserResult(
-                success=False, error=f"HTTP error: {e.response.status_code}"
-            )
+            return ParserResult(success=False, error=f"HTTP error: {e.response.status_code}")
         except Exception as e:
             logger.exception(f"Error parsing web page: {e}")
             return ParserResult(success=False, error=str(e))
@@ -214,9 +209,7 @@ class WebParser(BaseParser):
         for tag_name, attrs in date_selectors:
             tag = soup.find(tag_name, attrs=attrs)
             if tag:
-                metadata["published_date"] = tag.get("content") or tag.get(
-                    "datetime", ""
-                )
+                metadata["published_date"] = tag.get("content") or tag.get("datetime", "")
                 break
 
         return metadata

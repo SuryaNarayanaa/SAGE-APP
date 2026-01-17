@@ -3,9 +3,9 @@ SAGE Ingestion Connectors Module.
 Parsers for different document types (PDF, images, audio, video, web).
 """
 
-from .base import BaseParser, ParserResult, ParsedContent, ContentType
-from .pdf_parser import PDFParser
+from .base import BaseParser, ContentType, ParsedContent, ParserResult
 from .image_parser import ImageParser
+from .pdf_parser import PDFParser
 from .web_parser import WebParser
 
 # Optional parsers that may have dependency issues on Python 3.14
@@ -25,10 +25,12 @@ except ImportError:
     YouTubeParser = None  # type: ignore
 
 try:
-    from .office_parser import ExcelParser, PowerPointParser
+    from .office_parser import ExcelParser, PowerPointParser, TextFileParser, WordParser
 except ImportError:
     ExcelParser = None  # type: ignore
     PowerPointParser = None  # type: ignore
+    WordParser = None  # type: ignore
+    TextFileParser = None  # type: ignore
 
 __all__ = [
     "BaseParser",
@@ -43,4 +45,6 @@ __all__ = [
     "WebParser",
     "ExcelParser",
     "PowerPointParser",
+    "WordParser",
+    "TextFileParser",
 ]

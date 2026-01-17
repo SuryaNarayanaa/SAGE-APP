@@ -3,15 +3,13 @@ Jina AI Embedding client for generating embeddings via API.
 Uses Jina AI's free tier (10M tokens/month) for high-quality embeddings.
 """
 
-import asyncio
-from typing import Optional
 import logging
+from typing import Optional
 
 import httpx
 
 from ..config.settings import settings
 from .chunking import Chunk
-
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +18,7 @@ class JinaEmbeddingGenerator:
     """
     Generates embeddings using Jina AI's Embedding API.
     Free tier: 10M tokens/month with jina-embeddings-v3.
-    
+
     API docs: https://jina.ai/embeddings/
     """
 
@@ -86,9 +84,7 @@ class JinaEmbeddingGenerator:
         embeddings = await self.embed_texts([text])
         return embeddings[0] if embeddings else []
 
-    async def embed_texts(
-        self, texts: list[str], batch_size: int = 32
-    ) -> list[list[float]]:
+    async def embed_texts(self, texts: list[str], batch_size: int = 32) -> list[list[float]]:
         """
         Generate embeddings for multiple texts.
 
@@ -110,7 +106,7 @@ class JinaEmbeddingGenerator:
         # Process in batches
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
-            
+
             try:
                 response = await self.client.post(
                     "/embeddings",

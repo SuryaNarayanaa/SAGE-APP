@@ -3,10 +3,11 @@ Pydantic models for knowledge graph entities and relationships.
 Defines the structure for nodes and edges in Neo4j.
 """
 
-from pydantic import BaseModel, Field
-from typing import Optional, Any
 from datetime import datetime
 from enum import Enum
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field, field_serializer
 
 
 class EntityType(str, Enum):
@@ -132,8 +133,13 @@ class SourceDocument(BaseModel):
 
     model_config = {
         "arbitrary_types_allowed": True,
-        "json_encoders": {datetime: lambda v: v.isoformat()},
     }
+
+    @field_serializer("created_at", "processed_at")
+    @classmethod
+    def serialize_datetime(cls, v: Optional[datetime]) -> Optional[str]:
+        """Serialize datetime fields to ISO format."""
+        return v.isoformat() if v else None
 
 
 class Triple(BaseModel):

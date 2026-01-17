@@ -3,10 +3,11 @@ Configuration settings for SAGE AI Service.
 Uses Pydantic settings for environment variable management.
 """
 
-from pathlib import Path
 from functools import lru_cache
-from pydantic_settings import BaseSettings
+from pathlib import Path
+
 from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -82,6 +83,15 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=1000, description="Target chunk size in characters")
     chunk_overlap: int = Field(default=200, description="Overlap between chunks")
     min_chunk_size: int = Field(default=100, description="Minimum chunk size")
+    chunking_strategy: str = Field(
+        default="paragraph",
+        description="Chunking strategy: 'paragraph', 'semantic', or 'fixed'",
+    )
+    semantic_similarity_threshold: float = Field(
+        default=0.5,
+        description="Similarity threshold for semantic chunking (0-1). "
+        "Lower = more chunks, higher = fewer chunks.",
+    )
 
     # API Configuration
     api_host: str = Field(default="0.0.0.0", description="API server host")
@@ -105,10 +115,11 @@ class Settings(BaseSettings):
     hybrid_weight_graph: float = Field(default=0.3, description="Weight for graph search in hybrid")
     hybrid_weight_web: float = Field(default=0.2, description="Weight for web search in hybrid")
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = False
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+    )
 
 
 @lru_cache()

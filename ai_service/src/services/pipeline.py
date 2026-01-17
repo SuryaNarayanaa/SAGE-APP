@@ -4,23 +4,21 @@ and comprehensive document processing.
 """
 
 import asyncio
-from typing import Optional
-from pathlib import Path
 import logging
-import uuid
 import os
+import uuid
+from pathlib import Path
+from typing import Optional
 
-from ..ingestion.orchestrator import orchestrator
-from ..processing.chunking import chunker, Chunk
-from ..processing.embeddings import embedding_generator
-from ..knowledge_graph.graph_builder import graph_builder
-from ..knowledge_graph.neo4j_client import neo4j_client
 from ..generation.summarization import document_summarizer
-from ..services.convex_client import convex_client, ConvexChunk
-from ..services.job_manager import job_manager, JobStep, Job
-from ..utils.resilience import retry_async, RetryConfig, NETWORK_RETRY
+from ..ingestion.orchestrator import orchestrator
+from ..knowledge_graph.graph_builder import graph_builder
+from ..processing.chunking import Chunk, ChunkingStrategy, get_chunker
+from ..processing.embeddings import embedding_generator
+from ..services.convex_client import ConvexChunk, convex_client
+from ..services.job_manager import Job, JobStep, job_manager
 from ..utils.cache import cache_manager
-
+from ..utils.resilience import NETWORK_RETRY, retry_async
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +38,7 @@ class EnhancedIngestionPipeline:
         sync_to_convex: bool = True,
         generate_summary: bool = True,
         extract_entities: bool = True,
+        chunking_strategy: ChunkingStrategy = ChunkingStrategy.PARAGRAPH,
     ):
         """
         Initialize pipeline.
@@ -48,10 +47,13 @@ class EnhancedIngestionPipeline:
             sync_to_convex: Sync results to Convex
             generate_summary: Generate document summary
             extract_entities: Extract entities for KG
+            chunking_strategy: Strategy for text chunking (paragraph, semantic, or fixed)
         """
         self.sync_to_convex = sync_to_convex
         self.generate_summary = generate_summary
         self.extract_entities = extract_entities
+        self.chunking_strategy = chunking_strategy
+        self._chunker = get_chunker(chunking_strategy)
 
     async def process_from_convex(
         self, document_id: str, storage_id: str, filename: str, file_type: str
@@ -108,12 +110,22 @@ class EnhancedIngestionPipeline:
                 )
 
                 all_chunks = []
+                use_semantic = self.chunking_strategy == ChunkingStrategy.SEMANTIC
+
                 for i, content in enumerate(result.contents):
-                    chunks = chunker.chunk_text(
-                        text=content.content,
-                        document_id=document_id,
-                        page_number=content.page_number,
-                    )
+                    # Use async chunking for semantic, sync for others
+                    if use_semantic and hasattr(self._chunker, "chunk_text"):
+                        chunks = await self._chunker.chunk_text(
+                            text=content.content,
+                            document_id=document_id,
+                            page_number=content.page_number,
+                        )
+                    else:
+                        chunks = self._chunker.chunk_text(
+                            text=content.content,
+                            document_id=document_id,
+                            page_number=content.page_number,
+                        )
 
                     # Add timestamp info for audio/video
                     if content.timestamp_start is not None:

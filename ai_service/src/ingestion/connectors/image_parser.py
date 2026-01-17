@@ -4,15 +4,13 @@ Supports various image formats including PNG, JPG, TIFF, etc.
 """
 
 import asyncio
-from pathlib import Path
-from typing import Optional
 import logging
+from pathlib import Path
 
-from PIL import Image
 import pytesseract
+from PIL import Image
 
-from .base import BaseParser, ParserResult, ParsedContent, ContentType
-
+from .base import BaseParser, ContentType, ParsedContent, ParserResult
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +72,7 @@ class ImageParser(BaseParser):
         try:
             path = Path(source)
             if not await self.validate(path):
-                return ParserResult(
-                    success=False, error=f"Invalid image file: {source}"
-                )
+                return ParserResult(success=False, error=f"Invalid image file: {source}")
 
             # Load and preprocess image
             image = Image.open(path)
@@ -85,9 +81,7 @@ class ImageParser(BaseParser):
                 image = await self._preprocess_image(image)
 
             # Perform OCR
-            text = await asyncio.to_thread(
-                pytesseract.image_to_string, image, lang=self.language
-            )
+            text = await asyncio.to_thread(pytesseract.image_to_string, image, lang=self.language)
 
             cleaned_text = self.clean_text(text)
 

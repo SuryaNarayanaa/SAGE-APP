@@ -4,14 +4,14 @@ Manages the document processing pipeline from upload to storage.
 """
 
 import asyncio
-from pathlib import Path
-from typing import Optional
 import logging
 import mimetypes
+from pathlib import Path
+from typing import Optional
 
-from .connectors.base import BaseParser, ParserResult, ContentType
-from .connectors.pdf_parser import PDFParser
+from .connectors.base import BaseParser, ParserResult
 from .connectors.image_parser import ImageParser
+from .connectors.pdf_parser import PDFParser
 from .connectors.web_parser import WebParser
 
 # Optional parsers that may have dependency issues on Python 3.14
@@ -40,12 +40,14 @@ except ImportError:
     _youtube_available = False
 
 try:
-    from .connectors.office_parser import ExcelParser, PowerPointParser
+    from .connectors.office_parser import ExcelParser, PowerPointParser, TextFileParser, WordParser
 
     _office_available = True
 except ImportError:
     ExcelParser = None  # type: ignore
     PowerPointParser = None  # type: ignore
+    WordParser = None  # type: ignore
+    TextFileParser = None  # type: ignore
     _office_available = False
 
 
@@ -78,6 +80,10 @@ class IngestionOrchestrator:
                 self.parsers.append(ExcelParser())
             if PowerPointParser:
                 self.parsers.append(PowerPointParser())
+            if WordParser:
+                self.parsers.append(WordParser())
+            if TextFileParser:
+                self.parsers.append(TextFileParser())
 
         # Build extension to parser mapping
         self._extension_map: dict[str, BaseParser] = {}
@@ -111,23 +117,34 @@ class IngestionOrchestrator:
         mime_type, _ = mimetypes.guess_type(source_str)
         if mime_type:
             if mime_type.startswith("image/"):
-                return ImageParser()
-            elif mime_type.startswith("audio/"):
-                return AudioParser()
-            elif mime_type.startswith("video/"):
-                return VideoParser()
+                return self._extension_map.get(".png") or ImageParser()
+            elif mime_type.startswith("audio/") and _audio_available and AudioParser:
+                return self._extension_map.get(".mp3") or AudioParser()
+            elif mime_type.startswith("video/") and _video_available and VideoParser:
+                return self._extension_map.get(".mp4") or VideoParser()
             elif mime_type == "application/pdf":
-                return PDFParser()
+                return self._extension_map.get(".pdf") or PDFParser()
             elif mime_type in [
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "application/vnd.ms-excel",
             ]:
-                return ExcelParser()
+                if _office_available and ExcelParser:
+                    return self._extension_map.get(".xlsx") or ExcelParser()
             elif mime_type in [
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                 "application/vnd.ms-powerpoint",
             ]:
-                return PowerPointParser()
+                if _office_available and PowerPointParser:
+                    return self._extension_map.get(".pptx") or PowerPointParser()
+            elif mime_type in [
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/msword",
+            ]:
+                if _office_available and WordParser:
+                    return self._extension_map.get(".docx") or WordParser()
+            elif mime_type.startswith("text/"):
+                if _office_available and TextFileParser:
+                    return self._extension_map.get(".txt") or TextFileParser()
 
         return None
 
