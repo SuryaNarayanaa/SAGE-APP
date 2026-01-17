@@ -210,12 +210,14 @@ export const deleteDocument = mutation({
  */
 export const getUserDocuments = query({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
   },
   handler: async (ctx, args) => {
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) return [];
     const documents = await ctx.db
       .query("documents")
-      .withIndex("by_user", (q) => q.eq("userId", args.userId))
+      .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("desc")
       .collect();
 
@@ -246,7 +248,7 @@ export const getWorkspaceDocuments = query({
  */
 export const getUserDocumentsByStatus = query({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
     status: v.union(
       v.literal("uploading"),
       v.literal("processing"),
@@ -255,10 +257,12 @@ export const getUserDocumentsByStatus = query({
     ),
   },
   handler: async (ctx, args) => {
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) return [];
     const documents = await ctx.db
       .query("documents")
       .withIndex("by_user_and_status", (q) =>
-        q.eq("userId", args.userId).eq("status", args.status)
+        q.eq("userId", userId).eq("status", args.status)
       )
       .order("desc")
       .collect();
@@ -376,11 +380,14 @@ export const getDocumentStats = query({
  */
 export const searchDocuments = query({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
     workspaceId: v.optional(v.id("workspaces")),
     searchTerm: v.string(),
   },
   handler: async (ctx, args) => {
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) return [];
+    
     const allDocuments = args.workspaceId
       ? await ctx.db
           .query("documents")
@@ -388,7 +395,7 @@ export const searchDocuments = query({
           .collect()
       : await ctx.db
           .query("documents")
-          .withIndex("by_user", (q) => q.eq("userId", args.userId))
+          .withIndex("by_user", (q) => q.eq("userId", userId))
           .collect();
 
     // Simple client-side filtering (for more advanced search, use full-text search)

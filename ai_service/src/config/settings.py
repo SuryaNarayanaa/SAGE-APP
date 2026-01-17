@@ -18,14 +18,21 @@ class Settings(BaseSettings):
     neo4j_password: str = Field(default="password", description="Neo4j password")
     neo4j_database: str = Field(default="neo4j", description="Neo4j database name")
 
-    # Gemini LLM Configuration (Primary)
+    # OpenRouter LLM Configuration (Primary)
+    openrouter_api_key: str = Field(default="", description="OpenRouter API key")
+    openrouter_model: str = Field(
+        default="deepseek/deepseek-r1-0528:free",
+        description="OpenRouter model (default: DeepSeek R1 free)",
+    )
+
+    # Gemini LLM Configuration (Fallback 1)
     gemini_api_key: str = Field(default="", description="Google Gemini API key")
     gemini_model: str = Field(
         default="gemini-2.0-flash-lite",
         description="Gemini model (cheapest: gemini-2.0-flash-lite)",
     )
 
-    # Ollama LLM Configuration (Fallback)
+    # Ollama LLM Configuration (Fallback 2)
     ollama_host: str = Field(default="http://localhost:11434", description="Ollama server URL")
     ollama_model: str = Field(
         default="smollm2:135m", description="Default Ollama model for generation"

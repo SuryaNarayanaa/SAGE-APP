@@ -234,6 +234,11 @@ class HybridRetriever:
         """
         Deduplicate and rank contexts by score.
 
+        Uses multiple strategies to detect duplicates:
+        1. Exact content match (normalized)
+        2. High overlap in content (Jaccard similarity > 0.7)
+        3. Same chunk_id
+
         Args:
             contexts: All retrieved contexts
             top_k: Number to return
@@ -241,19 +246,68 @@ class HybridRetriever:
         Returns:
             Ranked and deduplicated contexts
         """
-        # Simple deduplication by content similarity
-        seen_content = set()
-        unique_contexts = []
+        if not contexts:
+            return []
 
-        for ctx in contexts:
-            # Use first 100 chars as fingerprint
-            fingerprint = ctx.content[:100].lower().strip()
-            if fingerprint not in seen_content:
-                seen_content.add(fingerprint)
-                unique_contexts.append(ctx)
+        # Sort by score first so we keep the highest-scored version of duplicates
+        sorted_contexts = sorted(contexts, key=lambda x: x.score, reverse=True)
 
-        # Sort by score descending
-        unique_contexts.sort(key=lambda x: x.score, reverse=True)
+        seen_chunk_ids: set[str] = set()
+        seen_fingerprints: set[str] = set()
+        unique_contexts: list[RetrievedContext] = []
+
+        def normalize_content(text: str) -> str:
+            """Normalize content for comparison."""
+            return " ".join(text.lower().split())
+
+        def get_word_set(text: str) -> set[str]:
+            """Get word set for Jaccard similarity."""
+            return set(text.lower().split())
+
+        def jaccard_similarity(set1: set[str], set2: set[str]) -> float:
+            """Calculate Jaccard similarity between two word sets."""
+            if not set1 or not set2:
+                return 0.0
+            intersection = len(set1 & set2)
+            union = len(set1 | set2)
+            return intersection / union if union > 0 else 0.0
+
+        for ctx in sorted_contexts:
+            # Skip if we've seen this exact chunk before
+            if ctx.chunk_id and ctx.chunk_id in seen_chunk_ids:
+                continue
+
+            # Create fingerprint from normalized content (use more chars for better matching)
+            normalized = normalize_content(ctx.content)
+            fingerprint = normalized[:300]  # Use first 300 chars instead of 100
+
+            # Skip if exact fingerprint match
+            if fingerprint in seen_fingerprints:
+                continue
+
+            # Check for high similarity with existing contexts
+            is_duplicate = False
+            ctx_words = get_word_set(ctx.content[:500])  # Use first 500 chars for similarity
+
+            for existing in unique_contexts:
+                existing_words = get_word_set(existing.content[:500])
+                similarity = jaccard_similarity(ctx_words, existing_words)
+                if similarity > 0.7:  # 70% word overlap = likely duplicate
+                    is_duplicate = True
+                    break
+
+            if is_duplicate:
+                continue
+
+            # Not a duplicate, add it
+            if ctx.chunk_id:
+                seen_chunk_ids.add(ctx.chunk_id)
+            seen_fingerprints.add(fingerprint)
+            unique_contexts.append(ctx)
+
+            # Early exit if we have enough
+            if len(unique_contexts) >= top_k:
+                break
 
         return unique_contexts[:top_k]
 

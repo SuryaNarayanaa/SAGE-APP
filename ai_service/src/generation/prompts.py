@@ -18,9 +18,12 @@ Your responsibilities:
 
 Important rules:
 - NEVER make up information not in the context
-- Always cite your sources using [1], [2] markers
-- If multiple sources support a point, cite all relevant ones
-- Clearly distinguish between facts from context and your interpretations"""
+- Use citation markers [1], [2] etc. to reference sources
+- Use a MAXIMUM of 5 citations per answer - choose the most relevant ones
+- Do NOT cite multiple sources if they contain the same information - pick the best one
+- Combine information from multiple sources into coherent paragraphs
+- Clearly distinguish between facts from context and your interpretations
+- NEVER repeat the same information multiple times"""
 
 
 # Template for RAG answer generation
@@ -31,7 +34,12 @@ CONTEXT:
 
 QUESTION: {question}
 
-Provide a comprehensive answer with citations [1], [2], etc. referring to the context sources.
+Instructions:
+- Provide a clear, well-structured answer
+- Use citations [1], [2], etc. to reference sources, but limit to the 3-5 most relevant citations
+- Do NOT cite multiple sources if they say the same thing
+- Synthesize information rather than listing each source separately
+- Be concise and avoid repetition
 
 ANSWER:"""
 
@@ -99,9 +107,7 @@ Generate questions that cover the main topics and key details.
 QUESTIONS:"""
 
 
-def format_rag_prompt(
-    context: str, question: str, system_prompt: str = None
-) -> tuple[str, str]:
+def format_rag_prompt(context: str, question: str, system_prompt: str = None) -> tuple[str, str]:
     """
     Format a RAG prompt with context and question.
 

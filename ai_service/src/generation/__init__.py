@@ -12,6 +12,11 @@ from .gemini_client import (
     GeminiClient,
     gemini_client,
 )
+from .openrouter_client import (
+    OpenRouterClient,
+    openrouter_client,
+    OPENROUTER_MODELS,
+)
 from .prompts import (
     RAG_SYSTEM_PROMPT,
     format_rag_prompt,
@@ -42,6 +47,10 @@ __all__ = [
     # Gemini Client
     "GeminiClient",
     "gemini_client",
+    # OpenRouter Client
+    "OpenRouterClient",
+    "openrouter_client",
+    "OPENROUTER_MODELS",
     # Prompts
     "RAG_SYSTEM_PROMPT",
     "format_rag_prompt",

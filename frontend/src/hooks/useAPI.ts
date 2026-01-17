@@ -698,3 +698,184 @@ export function useEntityGraph(entityId: string | undefined, depth: number = 2) 
 
   return { graphData, isLoading, error };
 }
+
+// ============ LLM CONFIGURATION ============
+
+export interface LLMProviderStatus {
+  openrouter: { available: boolean; model: string };
+  gemini: { available: boolean; model: string };
+  ollama: { available: boolean; model: string; host: string };
+  primary: string | null;
+}
+
+export interface OpenRouterModel {
+  id: string;
+  name: string;
+  description?: string;
+  context_length?: number;
+  pricing?: {
+    prompt: string;
+    completion: string;
+  };
+}
+
+export function useLLMStatus() {
+  const [status, setStatus] = useState<LLMProviderStatus | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/llm/status`);
+      if (response.ok) {
+        const data = await response.json();
+        setStatus(data);
+      } else {
+        setError("Failed to fetch LLM status");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to fetch status");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  return { status, isLoading, error, refresh };
+}
+
+export function useOpenRouterModels() {
+  const [popularModels, setPopularModels] = useState<OpenRouterModel[]>([]);
+  const [allModels, setAllModels] = useState<OpenRouterModel[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchPopularModels = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/llm/models/popular`);
+      if (response.ok) {
+        const data = await response.json();
+        setPopularModels(data.models || []);
+      }
+    } catch (err) {
+      console.error("Failed to fetch popular models:", err);
+    }
+  }, []);
+
+  const fetchAllModels = useCallback(async (apiKey?: string) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const url = apiKey 
+        ? `${API_BASE_URL}/llm/models/all?api_key=${encodeURIComponent(apiKey)}`
+        : `${API_BASE_URL}/llm/models/all`;
+      const response = await fetch(url);
+      if (response.ok) {
+        const data = await response.json();
+        if (data.error) {
+          setError(data.error);
+        } else {
+          setAllModels(data.models || []);
+        }
+      } else {
+        setError("Failed to fetch models");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to fetch models");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchPopularModels();
+  }, [fetchPopularModels]);
+
+  return { popularModels, allModels, fetchAllModels, isLoading, error };
+}
+
+export function useValidateOpenRouterKey() {
+  const [isValidating, setIsValidating] = useState<boolean>(false);
+  const [validationResult, setValidationResult] = useState<{
+    valid: boolean;
+    error?: string;
+    model_count?: number;
+  } | null>(null);
+
+  const validateKey = async (apiKey: string) => {
+    setIsValidating(true);
+    setValidationResult(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/llm/validate-key`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: apiKey }),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        setValidationResult(data);
+        return data;
+      } else {
+        const result = { valid: false, error: "Validation request failed" };
+        setValidationResult(result);
+        return result;
+      }
+    } catch (err) {
+      const result = { valid: false, error: err instanceof Error ? err.message : "Validation failed" };
+      setValidationResult(result);
+      return result;
+    } finally {
+      setIsValidating(false);
+    }
+  };
+
+  return { validateKey, isValidating, validationResult };
+}
+
+export function useTestGeneration() {
+  const [isTesting, setIsTesting] = useState<boolean>(false);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    response?: string;
+    model?: string;
+    error?: string;
+  } | null>(null);
+
+  const testGeneration = async (apiKey: string, model: string, prompt?: string) => {
+    setIsTesting(true);
+    setTestResult(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/llm/test-generation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ 
+          api_key: apiKey, 
+          model, 
+          prompt: prompt || "Say hello in one sentence." 
+        }),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        setTestResult(data);
+        return data;
+      } else {
+        const result = { success: false, error: "Test request failed" };
+        setTestResult(result);
+        return result;
+      }
+    } catch (err) {
+      const result = { success: false, error: err instanceof Error ? err.message : "Test failed" };
+      setTestResult(result);
+      return result;
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  return { testGeneration, isTesting, testResult };
+}

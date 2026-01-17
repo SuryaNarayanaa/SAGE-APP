@@ -11,7 +11,15 @@ import {
   Save,
   Trash2,
   ExternalLink,
-  LogOut
+  LogOut,
+  Eye,
+  EyeOff,
+  Check,
+  X,
+  Loader2,
+  Zap,
+  AlertCircle,
+  RefreshCw
 } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -20,6 +28,15 @@ import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/providers/AuthProvider"
+import { 
+  useLLMStatus, 
+  useOpenRouterModels, 
+  useValidateOpenRouterKey,
+  useTestGeneration 
+} from "@/hooks/useAPI"
+import { useMutation, useQuery } from "convex/react"
+import { api } from "../../../../convex/_generated/api"
+import type { Id } from "../../../../convex/_generated/dataModel"
 
 interface SettingsProps {
   onLogout?: () => void
@@ -27,10 +44,11 @@ interface SettingsProps {
 
 export function Settings({ onLogout }: SettingsProps) {
   const [activeSection, setActiveSection] = React.useState("profile")
-  const { user } = useAuth()
+  const { user, userId } = useAuth()
 
   const sections = [
     { id: "profile", label: "Profile", icon: User },
+    { id: "llm", label: "AI Models", icon: Zap },
     { id: "security", label: "Security", icon: Shield },
     { id: "integrations", label: "Integrations", icon: Globe },
     { id: "notifications", label: "Notifications", icon: Bell },
@@ -59,82 +77,11 @@ export function Settings({ onLogout }: SettingsProps) {
       {/* Settings Content */}
       <div className="flex-1 space-y-8 animate-in fade-in slide-in-from-right-4 duration-500">
         {activeSection === "profile" && (
-          <div className="space-y-6">
-            <Card className="border-none bg-sidebar-accent/30 shadow-none">
-              <CardHeader>
-                <CardTitle>Personal Information</CardTitle>
-                <CardDescription>Update your personal details and how others see you.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                   <div className="flex items-center gap-6">
-                  <div className="relative group">
-                    <div className="w-20 h-20 rounded-full bg-primary/20 flex items-center justify-center border-2 border-primary/30 group-hover:border-primary/60 transition-colors overflow-hidden">
-                       <span className="text-2xl font-bold text-primary">{user?.name?.substring(0, 2).toUpperCase() || "U"}</span>
-                       <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer">
-                          <Monitor className="w-5 h-5 text-white" />
-                       </div>
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <h4 className="font-bold text-lg">{user?.name || "User"}</h4>
-                    <p className="text-sm text-muted-foreground">{user?.email || "Not signed in"}</p>
-                    <div className="flex gap-2 pt-2">
-                       <Badge variant="secondary" className="bg-primary/10 text-primary border-none text-[10px] px-2">Free Plan</Badge>
-                       <Badge variant="outline" className="text-[10px] border-border/50">{user?.role || "User"}</Badge>
-                    </div>
-                  </div>
-                </div>
+          <ProfileSection user={user} onLogout={onLogout} />
+        )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Full Name</label>
-                    <Input defaultValue={user?.name || ""} className="bg-background/50 border-border/50" />
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Email Address</label>
-                    <Input defaultValue={user?.email || ""} className="bg-background/50 border-border/50" />
-                  </div>
-                </div>
-              </CardContent>
-              <CardFooter className="bg-sidebar-accent/50 border-t border-border/30 px-6 py-4 rounded-b-xl flex justify-end">
-                <Button className="gap-2 shadow-lg shadow-primary/20">
-                   <Save className="w-4 h-4" />
-                   Save Changes
-                </Button>
-              </CardFooter>
-            </Card>
-
-            <Card className="border-none bg-sidebar-accent/30 shadow-none overflow-hidden">
-               <CardHeader className="pb-0">
-                  <CardTitle className="text-destructive">Danger Zone</CardTitle>
-                  <CardDescription>Irreversible actions for your account.</CardDescription>
-               </CardHeader>
-               <CardContent className="p-6 space-y-4">
-                  {onLogout && (
-                    <div className="flex items-center justify-between p-4 rounded-xl border border-border/40 bg-background/30">
-                      <div>
-                         <h5 className="font-bold text-sm">Sign Out</h5>
-                         <p className="text-xs text-muted-foreground mt-1">Sign out of your account on this device.</p>
-                      </div>
-                      <Button variant="outline" size="sm" className="gap-2" onClick={onLogout}>
-                         <LogOut className="w-4 h-4" />
-                         Sign Out
-                      </Button>
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between p-4 rounded-xl border border-destructive/20 bg-destructive/5">
-                     <div>
-                        <h5 className="font-bold text-sm">Delete Account</h5>
-                        <p className="text-xs text-muted-foreground mt-1">Permanently delete all your documents and knowledge graph.</p>
-                     </div>
-                     <Button variant="destructive" size="sm" className="gap-2">
-                        <Trash2 className="w-4 h-4" />
-                        Delete
-                     </Button>
-                  </div>
-               </CardContent>
-            </Card>
-          </div>
+        {activeSection === "llm" && (
+          <LLMConfigSection userId={userId} convexId={user?.convexId} />
         )}
 
         {activeSection === "integrations" && (
@@ -223,6 +170,481 @@ export function Settings({ onLogout }: SettingsProps) {
            </Card>
         )}
       </div>
+    </div>
+  )
+}
+
+// ============================================================================
+// PROFILE SECTION
+// ============================================================================
+
+function ProfileSection({ user, onLogout }: { user: any; onLogout?: () => void }) {
+  return (
+    <div className="space-y-6">
+      <Card className="border-none bg-sidebar-accent/30 shadow-none">
+        <CardHeader>
+          <CardTitle>Personal Information</CardTitle>
+          <CardDescription>Update your personal details and how others see you.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-6">
+             <div className="flex items-center gap-6">
+            <div className="relative group">
+              <div className="w-20 h-20 rounded-full bg-primary/20 flex items-center justify-center border-2 border-primary/30 group-hover:border-primary/60 transition-colors overflow-hidden">
+                 <span className="text-2xl font-bold text-primary">{user?.name?.substring(0, 2).toUpperCase() || "U"}</span>
+                 <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer">
+                    <Monitor className="w-5 h-5 text-white" />
+                 </div>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <h4 className="font-bold text-lg">{user?.name || "User"}</h4>
+              <p className="text-sm text-muted-foreground">{user?.email || "Not signed in"}</p>
+              <div className="flex gap-2 pt-2">
+                 <Badge variant="secondary" className="bg-primary/10 text-primary border-none text-[10px] px-2">Free Plan</Badge>
+                 <Badge variant="outline" className="text-[10px] border-border/50">{user?.role || "User"}</Badge>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Full Name</label>
+              <Input defaultValue={user?.name || ""} className="bg-background/50 border-border/50" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Email Address</label>
+              <Input defaultValue={user?.email || ""} className="bg-background/50 border-border/50" />
+            </div>
+          </div>
+        </CardContent>
+        <CardFooter className="bg-sidebar-accent/50 border-t border-border/30 px-6 py-4 rounded-b-xl flex justify-end">
+          <Button className="gap-2 shadow-lg shadow-primary/20">
+             <Save className="w-4 h-4" />
+             Save Changes
+          </Button>
+        </CardFooter>
+      </Card>
+
+      <Card className="border-none bg-sidebar-accent/30 shadow-none overflow-hidden">
+         <CardHeader className="pb-0">
+            <CardTitle className="text-destructive">Danger Zone</CardTitle>
+            <CardDescription>Irreversible actions for your account.</CardDescription>
+         </CardHeader>
+         <CardContent className="p-6 space-y-4">
+            {onLogout && (
+              <div className="flex items-center justify-between p-4 rounded-xl border border-border/40 bg-background/30">
+                <div>
+                   <h5 className="font-bold text-sm">Sign Out</h5>
+                   <p className="text-xs text-muted-foreground mt-1">Sign out of your account on this device.</p>
+                </div>
+                <Button variant="outline" size="sm" className="gap-2" onClick={onLogout}>
+                   <LogOut className="w-4 h-4" />
+                   Sign Out
+                </Button>
+              </div>
+            )}
+            <div className="flex items-center justify-between p-4 rounded-xl border border-destructive/20 bg-destructive/5">
+               <div>
+                  <h5 className="font-bold text-sm">Delete Account</h5>
+                  <p className="text-xs text-muted-foreground mt-1">Permanently delete all your documents and knowledge graph.</p>
+               </div>
+               <Button variant="destructive" size="sm" className="gap-2">
+                  <Trash2 className="w-4 h-4" />
+                  Delete
+               </Button>
+            </div>
+         </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+// ============================================================================
+// LLM CONFIGURATION SECTION
+// ============================================================================
+
+function LLMConfigSection({ userId, convexId }: { userId: string | null; convexId?: string | null }) {
+  const { status: llmStatus, isLoading: statusLoading, refresh: refreshStatus } = useLLMStatus()
+  const { popularModels } = useOpenRouterModels()
+  const { validateKey, isValidating, validationResult } = useValidateOpenRouterKey()
+  const { testGeneration, isTesting, testResult } = useTestGeneration()
+
+  // Convex queries/mutations for user preferences
+  // Use convexId if available, fallback to userId which will return defaults safely
+  const userPrefs = useQuery(
+    api.users.getUserLLMPreferences, 
+    convexId ? { userId: convexId } : "skip"
+  )
+  const savePrefs = useMutation(api.users.saveUserLLMPreferences)
+  const deleteKey = useMutation(api.users.deleteUserOpenRouterKey)
+
+  // Local state
+  const [apiKey, setApiKey] = React.useState("")
+  const [showApiKey, setShowApiKey] = React.useState(false)
+  const [selectedModel, setSelectedModel] = React.useState("deepseek/deepseek-r1-0528:free")
+  const [isSaving, setIsSaving] = React.useState(false)
+  const [saveMessage, setSaveMessage] = React.useState<{ type: "success" | "error"; text: string } | null>(null)
+
+  // Update selected model from user prefs
+  React.useEffect(() => {
+    if (userPrefs?.openrouterModel) {
+      setSelectedModel(userPrefs.openrouterModel)
+    }
+  }, [userPrefs])
+
+  const handleValidateKey = async () => {
+    if (!apiKey.trim()) return
+    await validateKey(apiKey)
+  }
+
+  const handleTestGeneration = async () => {
+    if (!apiKey.trim()) return
+    await testGeneration(apiKey, selectedModel)
+  }
+
+  const handleSavePreferences = async () => {
+    if (!convexId) {
+      setSaveMessage({ type: "error", text: "Convex sync required to save preferences" })
+      return
+    }
+    setIsSaving(true)
+    setSaveMessage(null)
+    
+    try {
+      await savePrefs({
+        userId: convexId as any,
+        openrouterApiKey: apiKey || undefined,
+        openrouterModel: selectedModel,
+        preferredProvider: "openrouter",
+      })
+      setSaveMessage({ type: "success", text: "Preferences saved successfully!" })
+      setApiKey("") // Clear the input after saving
+    } catch (error) {
+      setSaveMessage({ type: "error", text: "Failed to save preferences" })
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const handleDeleteKey = async () => {
+    if (!convexId) return
+    try {
+      await deleteKey({ userId: convexId as any })
+      setSaveMessage({ type: "success", text: "API key deleted" })
+    } catch (error) {
+      setSaveMessage({ type: "error", text: "Failed to delete API key" })
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Provider Status Card */}
+      <Card className="border-none bg-sidebar-accent/30 shadow-none">
+        <CardHeader>
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <Zap className="w-5 h-5 text-primary" />
+                LLM Provider Status
+              </CardTitle>
+              <CardDescription>Current status of AI model providers.</CardDescription>
+            </div>
+            <Button variant="ghost" size="icon" onClick={refreshStatus} disabled={statusLoading}>
+              <RefreshCw className={cn("w-4 h-4", statusLoading && "animate-spin")} />
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {statusLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+            </div>
+          ) : llmStatus ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <ProviderStatusCard
+                name="OpenRouter"
+                available={llmStatus.openrouter?.available}
+                model={llmStatus.openrouter?.model}
+                isPrimary={llmStatus.primary === "openrouter"}
+                description="DeepSeek R1, Claude, GPT-4, etc."
+              />
+              <ProviderStatusCard
+                name="Google Gemini"
+                available={llmStatus.gemini?.available}
+                model={llmStatus.gemini?.model}
+                isPrimary={llmStatus.primary === "gemini"}
+                description="Fallback 1"
+              />
+              <ProviderStatusCard
+                name="Ollama"
+                available={llmStatus.ollama?.available}
+                model={llmStatus.ollama?.model}
+                isPrimary={llmStatus.primary === "ollama"}
+                description="Local fallback"
+              />
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">Failed to load provider status.</p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* OpenRouter Configuration */}
+      <Card className="border-none bg-sidebar-accent/30 shadow-none">
+        <CardHeader>
+          <CardTitle>OpenRouter Configuration</CardTitle>
+          <CardDescription>
+            Configure your own OpenRouter API key to use premium models or your own credits.
+            Your key is encrypted and stored securely.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-6">
+          {/* Current Status */}
+          {userPrefs?.hasOpenRouterKey && (
+            <div className="flex items-center justify-between p-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/10 flex items-center justify-center">
+                  <Check className="w-4 h-4 text-emerald-500" />
+                </div>
+                <div>
+                  <h5 className="font-bold text-sm">API Key Configured</h5>
+                  <p className="text-xs text-muted-foreground">
+                    Model: {userPrefs.openrouterModel || "Default"}
+                  </p>
+                </div>
+              </div>
+              <Button variant="outline" size="sm" className="gap-2 text-destructive" onClick={handleDeleteKey}>
+                <Trash2 className="w-4 h-4" />
+                Remove Key
+              </Button>
+            </div>
+          )}
+
+          {/* API Key Input */}
+          <div className="space-y-2">
+            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              OpenRouter API Key
+            </label>
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Input
+                  type={showApiKey ? "text" : "password"}
+                  placeholder="sk-or-v1-..."
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  className="bg-background/50 border-border/50 pr-10 font-mono text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey(!showApiKey)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <Button
+                variant="outline"
+                onClick={handleValidateKey}
+                disabled={!apiKey.trim() || isValidating}
+              >
+                {isValidating ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  "Validate"
+                )}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Get your API key from{" "}
+              <a
+                href="https://openrouter.ai/keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary hover:underline"
+              >
+                openrouter.ai/keys
+              </a>
+            </p>
+
+            {/* Validation Result */}
+            {validationResult && (
+              <div className={cn(
+                "flex items-center gap-2 p-3 rounded-lg text-sm",
+                validationResult.valid 
+                  ? "bg-emerald-500/10 text-emerald-500" 
+                  : "bg-destructive/10 text-destructive"
+              )}>
+                {validationResult.valid ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    Valid key! Access to {validationResult.model_count} models.
+                  </>
+                ) : (
+                  <>
+                    <X className="w-4 h-4" />
+                    {validationResult.error || "Invalid API key"}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Model Selection */}
+          <div className="space-y-2">
+            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              Preferred Model
+            </label>
+            <select
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+              className="w-full h-10 px-3 rounded-md border border-border/50 bg-background/50 text-sm"
+            >
+              <optgroup label="Free Models">
+                {popularModels
+                  .filter((m) => m.id.includes(":free"))
+                  .map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name}
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="Premium Models">
+                {popularModels
+                  .filter((m) => !m.id.includes(":free"))
+                  .map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name}
+                    </option>
+                  ))}
+              </optgroup>
+            </select>
+          </div>
+
+          {/* Test Generation */}
+          <div className="space-y-2">
+            <Button
+              variant="outline"
+              onClick={handleTestGeneration}
+              disabled={!apiKey.trim() || isTesting}
+              className="gap-2"
+            >
+              {isTesting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Zap className="w-4 h-4" />
+              )}
+              Test Generation
+            </Button>
+
+            {testResult && (
+              <div className={cn(
+                "p-4 rounded-lg text-sm",
+                testResult.success 
+                  ? "bg-sidebar-accent/50 border border-border/30" 
+                  : "bg-destructive/10 text-destructive"
+              )}>
+                {testResult.success ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-emerald-500">
+                      <Check className="w-4 h-4" />
+                      <span className="font-medium">Generation successful!</span>
+                    </div>
+                    <p className="text-muted-foreground">{testResult.response}</p>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4" />
+                    {testResult.error || "Generation failed"}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Save Message */}
+          {saveMessage && (
+            <div className={cn(
+              "flex items-center gap-2 p-3 rounded-lg text-sm",
+              saveMessage.type === "success" 
+                ? "bg-emerald-500/10 text-emerald-500" 
+                : "bg-destructive/10 text-destructive"
+            )}>
+              {saveMessage.type === "success" ? (
+                <Check className="w-4 h-4" />
+              ) : (
+                <AlertCircle className="w-4 h-4" />
+              )}
+              {saveMessage.text}
+            </div>
+          )}
+        </CardContent>
+        <CardFooter className="bg-sidebar-accent/50 border-t border-border/30 px-6 py-4 rounded-b-xl flex justify-end">
+          <Button
+            className="gap-2 shadow-lg shadow-primary/20"
+            onClick={handleSavePreferences}
+            disabled={isSaving || !userId}
+          >
+            {isSaving ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4" />
+            )}
+            Save Preferences
+          </Button>
+        </CardFooter>
+      </Card>
+    </div>
+  )
+}
+
+// ============================================================================
+// HELPER COMPONENTS
+// ============================================================================
+
+function ProviderStatusCard({
+  name,
+  available,
+  model,
+  isPrimary,
+  description,
+}: {
+  name: string
+  available: boolean
+  model?: string
+  isPrimary: boolean
+  description: string
+}) {
+  return (
+    <div className={cn(
+      "p-4 rounded-xl border",
+      isPrimary 
+        ? "border-primary/30 bg-primary/5" 
+        : available 
+          ? "border-border/40 bg-background/30" 
+          : "border-border/20 bg-muted/20"
+    )}>
+      <div className="flex items-center justify-between mb-2">
+        <h5 className="font-bold text-sm">{name}</h5>
+        <Badge 
+          variant={available ? "secondary" : "outline"} 
+          className={cn(
+            "text-[10px] border-none",
+            available 
+              ? isPrimary 
+                ? "bg-primary text-primary-foreground" 
+                : "bg-emerald-500/10 text-emerald-500"
+              : "bg-muted text-muted-foreground"
+          )}
+        >
+          {isPrimary ? "Primary" : available ? "Available" : "Unavailable"}
+        </Badge>
+      </div>
+      <p className="text-xs text-muted-foreground">{description}</p>
+      {model && (
+        <p className="text-xs font-mono mt-2 text-foreground/70 truncate">
+          {model}
+        </p>
+      )}
     </div>
   )
 }

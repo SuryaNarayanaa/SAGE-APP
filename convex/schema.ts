@@ -69,6 +69,28 @@ export default defineSchema({
     .index("by_workspace", ["workspaceId"])
     .index("by_key_prefix", ["keyPrefix"]),
 
+  // User LLM Preferences - stores user's own API keys and model preferences
+  userLLMPreferences: defineTable({
+    userId: v.id("users"),
+    // OpenRouter configuration (encrypted API key stored securely)
+    openrouterApiKey: v.optional(v.string()), // Encrypted API key
+    openrouterModel: v.optional(v.string()), // Selected model ID
+    // Provider preference order
+    preferredProvider: v.optional(v.union(
+      v.literal("openrouter"),
+      v.literal("gemini"),
+      v.literal("ollama"),
+      v.literal("default")
+    )),
+    // Generation settings
+    temperature: v.optional(v.number()),
+    maxTokens: v.optional(v.number()),
+    // Metadata
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"]),
+
   // ============================================================================
   // USAGE TRACKING & ANALYTICS
   // ============================================================================

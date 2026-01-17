@@ -1,5 +1,5 @@
 """
-Unified LLM client with Gemini as primary and Ollama as fallback.
+Unified LLM client with OpenRouter as primary, Gemini as fallback 1, and Ollama as fallback 2.
 Provides async interface for LLM inference with automatic failover.
 """
 
@@ -12,6 +12,7 @@ import ollama
 
 from ..config.settings import settings
 from .gemini_client import GeminiClient, gemini_client
+from .openrouter_client import OpenRouterClient, openrouter_client
 
 
 logger = logging.getLogger(__name__)
@@ -23,7 +24,7 @@ class LLMResponse:
 
     content: str
     model: str
-    provider: str = "gemini"  # "gemini" or "ollama"
+    provider: str = "openrouter"  # "openrouter", "gemini", or "ollama"
     total_duration: Optional[int] = None  # nanoseconds (ollama only)
     prompt_eval_count: Optional[int] = None
     eval_count: Optional[int] = None
@@ -37,12 +38,16 @@ class LLMResponse:
 
 class LLMClient:
     """
-    Unified LLM client with Gemini as primary and Ollama as fallback.
-    Automatically falls back to Ollama if Gemini fails or is unavailable.
+    Unified LLM client with OpenRouter as primary, Gemini as fallback 1, and Ollama as fallback 2.
+    Automatically falls back through the chain if any provider fails.
+
+    Supports per-request override of provider and model through user preferences.
     """
 
     def __init__(
         self,
+        openrouter_api_key: str = None,
+        openrouter_model: str = None,
         gemini_api_key: str = None,
         gemini_model: str = None,
         ollama_model: str = None,
@@ -54,13 +59,17 @@ class LLMClient:
         Initialize unified LLM client.
 
         Args:
+            openrouter_api_key: OpenRouter API key
+            openrouter_model: OpenRouter model name (primary)
             gemini_api_key: Gemini API key
-            gemini_model: Gemini model name
-            ollama_model: Ollama model name (fallback)
+            gemini_model: Gemini model name (fallback 1)
+            ollama_model: Ollama model name (fallback 2)
             ollama_host: Ollama server host
             temperature: Sampling temperature
             max_tokens: Maximum output tokens
         """
+        self.openrouter_api_key = openrouter_api_key or settings.openrouter_api_key
+        self.openrouter_model = openrouter_model or settings.openrouter_model
         self.gemini_api_key = gemini_api_key or settings.gemini_api_key
         self.gemini_model = gemini_model or settings.gemini_model
         self.ollama_model = ollama_model or settings.ollama_model
@@ -69,11 +78,25 @@ class LLMClient:
         self.max_tokens = max_tokens
 
         # Clients
+        self._openrouter_client: Optional[OpenRouterClient] = None
         self._gemini_client: Optional[GeminiClient] = None
         self._ollama_client = None
 
         # Track availability
+        self._openrouter_available: Optional[bool] = None
         self._gemini_available: Optional[bool] = None
+
+    @property
+    def openrouter(self) -> OpenRouterClient:
+        """Get OpenRouter client."""
+        if self._openrouter_client is None:
+            self._openrouter_client = OpenRouterClient(
+                api_key=self.openrouter_api_key,
+                model=self.openrouter_model,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
+            )
+        return self._openrouter_client
 
     @property
     def gemini(self) -> GeminiClient:
@@ -93,6 +116,19 @@ class LLMClient:
         if self._ollama_client is None:
             self._ollama_client = ollama.AsyncClient(host=self.ollama_host)
         return self._ollama_client
+
+    async def _is_openrouter_available(self) -> bool:
+        """Check if OpenRouter is available and configured."""
+        if not self.openrouter_api_key:
+            return False
+        if self._openrouter_available is not None:
+            return self._openrouter_available
+        try:
+            self._openrouter_available = await self.openrouter.is_available()
+            return self._openrouter_available
+        except Exception:
+            self._openrouter_available = False
+            return False
 
     async def _is_gemini_available(self) -> bool:
         """Check if Gemini is available and configured."""
@@ -114,7 +150,7 @@ class LLMClient:
         temperature: float = None,
         max_tokens: int = None,
     ) -> LLMResponse:
-        """Generate using Ollama (fallback)."""
+        """Generate using Ollama (fallback 2)."""
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -145,21 +181,102 @@ class LLMClient:
         temperature: float = None,
         max_tokens: int = None,
         model: str = None,
+        provider: str = None,
+        user_openrouter_key: str = None,
     ) -> LLMResponse:
         """
-        Generate text from prompt. Uses Gemini first, falls back to Ollama.
+        Generate text from prompt. Uses OpenRouter first, falls back to Gemini, then Ollama.
 
         Args:
             prompt: User prompt
             system_prompt: Optional system prompt
             temperature: Override temperature
             max_tokens: Override max tokens
-            model: Override model (ignored for unified client)
+            model: Override model
+            provider: Force specific provider ("openrouter", "gemini", "ollama")
+            user_openrouter_key: User's own OpenRouter API key (overrides default)
 
         Returns:
             LLMResponse with generated text
         """
-        # Try Gemini first
+        # If user provides their own OpenRouter key, use it
+        if user_openrouter_key:
+            try:
+                user_client = OpenRouterClient(
+                    api_key=user_openrouter_key,
+                    model=model or self.openrouter_model,
+                    temperature=temperature or self.temperature,
+                    max_tokens=max_tokens or self.max_tokens,
+                )
+                content = await user_client.generate(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    model=model,
+                )
+                return LLMResponse(
+                    content=content,
+                    model=model or self.openrouter_model,
+                    provider="openrouter",
+                )
+            except Exception as e:
+                logger.warning(f"User OpenRouter key failed: {e}")
+                # Fall through to default providers
+
+        # Force specific provider if requested
+        if provider == "openrouter":
+            content = await self.openrouter.generate(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                model=model,
+            )
+            return LLMResponse(
+                content=content,
+                model=model or self.openrouter_model,
+                provider="openrouter",
+            )
+        elif provider == "gemini":
+            content = await self.gemini.generate(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            return LLMResponse(
+                content=content,
+                model=self.gemini_model,
+                provider="gemini",
+            )
+        elif provider == "ollama":
+            return await self._generate_with_ollama(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+
+        # Try OpenRouter first (primary)
+        if await self._is_openrouter_available():
+            try:
+                content = await self.openrouter.generate(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    model=model,
+                )
+                return LLMResponse(
+                    content=content,
+                    model=model or self.openrouter_model,
+                    provider="openrouter",
+                )
+            except Exception as e:
+                logger.warning(f"OpenRouter generation failed, falling back to Gemini: {e}")
+
+        # Fallback 1: Try Gemini
         if await self._is_gemini_available():
             try:
                 content = await self.gemini.generate(
@@ -176,7 +293,7 @@ class LLMClient:
             except Exception as e:
                 logger.warning(f"Gemini generation failed, falling back to Ollama: {e}")
 
-        # Fallback to Ollama
+        # Fallback 2: Try Ollama
         try:
             return await self._generate_with_ollama(
                 prompt=prompt,
@@ -185,7 +302,7 @@ class LLMClient:
                 max_tokens=max_tokens,
             )
         except Exception as e:
-            logger.error(f"Both Gemini and Ollama failed: {e}")
+            logger.error(f"All LLM providers failed: {e}")
             raise
 
     async def generate_stream(
@@ -194,6 +311,8 @@ class LLMClient:
         system_prompt: Optional[str] = None,
         temperature: float = None,
         model: str = None,
+        provider: str = None,
+        user_openrouter_key: str = None,
     ) -> AsyncIterator[str]:
         """
         Generate text with streaming output.
@@ -203,11 +322,46 @@ class LLMClient:
             system_prompt: Optional system prompt
             temperature: Override temperature
             model: Override model
+            provider: Force specific provider
+            user_openrouter_key: User's own OpenRouter API key
 
         Yields:
             Text chunks as they are generated
         """
-        # Try Gemini first
+        # If user provides their own OpenRouter key, use it
+        if user_openrouter_key:
+            try:
+                user_client = OpenRouterClient(
+                    api_key=user_openrouter_key,
+                    model=model or self.openrouter_model,
+                    temperature=temperature or self.temperature,
+                )
+                async for chunk in user_client.generate_stream(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    model=model,
+                ):
+                    yield chunk
+                return
+            except Exception as e:
+                logger.warning(f"User OpenRouter streaming failed: {e}")
+
+        # Try OpenRouter first (primary)
+        if await self._is_openrouter_available():
+            try:
+                async for chunk in self.openrouter.generate_stream(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    model=model,
+                ):
+                    yield chunk
+                return
+            except Exception as e:
+                logger.warning(f"OpenRouter streaming failed, falling back to Gemini: {e}")
+
+        # Fallback 1: Try Gemini
         if await self._is_gemini_available():
             try:
                 async for chunk in self.gemini.generate_stream(
@@ -220,7 +374,7 @@ class LLMClient:
             except Exception as e:
                 logger.warning(f"Gemini streaming failed, falling back to Ollama: {e}")
 
-        # Fallback to Ollama
+        # Fallback 2: Ollama
         messages = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -243,7 +397,12 @@ class LLMClient:
             raise
 
     async def chat(
-        self, messages: list[dict], temperature: float = None, model: str = None
+        self,
+        messages: list[dict],
+        temperature: float = None,
+        model: str = None,
+        provider: str = None,
+        user_openrouter_key: str = None,
     ) -> LLMResponse:
         """
         Multi-turn chat with message history.
@@ -252,11 +411,50 @@ class LLMClient:
             messages: List of message dicts with 'role' and 'content'
             temperature: Override temperature
             model: Override model
+            provider: Force specific provider
+            user_openrouter_key: User's own OpenRouter API key
 
         Returns:
             LLMResponse with generated reply
         """
-        # Try Gemini first
+        # If user provides their own OpenRouter key, use it
+        if user_openrouter_key:
+            try:
+                user_client = OpenRouterClient(
+                    api_key=user_openrouter_key,
+                    model=model or self.openrouter_model,
+                    temperature=temperature or self.temperature,
+                )
+                content = await user_client.chat(
+                    messages=messages,
+                    temperature=temperature,
+                    model=model,
+                )
+                return LLMResponse(
+                    content=content,
+                    model=model or self.openrouter_model,
+                    provider="openrouter",
+                )
+            except Exception as e:
+                logger.warning(f"User OpenRouter chat failed: {e}")
+
+        # Try OpenRouter first (primary)
+        if await self._is_openrouter_available():
+            try:
+                content = await self.openrouter.chat(
+                    messages=messages,
+                    temperature=temperature,
+                    model=model,
+                )
+                return LLMResponse(
+                    content=content,
+                    model=model or self.openrouter_model,
+                    provider="openrouter",
+                )
+            except Exception as e:
+                logger.warning(f"OpenRouter chat failed, falling back to Gemini: {e}")
+
+        # Fallback 1: Try Gemini
         if await self._is_gemini_available():
             try:
                 content = await self.gemini.chat(
@@ -271,7 +469,7 @@ class LLMClient:
             except Exception as e:
                 logger.warning(f"Gemini chat failed, falling back to Ollama: {e}")
 
-        # Fallback to Ollama
+        # Fallback 2: Try Ollama
         try:
             response = await self.ollama.chat(
                 model=self.ollama_model,
@@ -294,6 +492,11 @@ class LLMClient:
 
     async def is_available(self) -> bool:
         """Check if any LLM backend is available."""
+        # Check OpenRouter
+        openrouter_ok = await self._is_openrouter_available()
+        if openrouter_ok:
+            return True
+
         # Check Gemini
         gemini_ok = await self._is_gemini_available()
         if gemini_ok:
@@ -316,7 +519,8 @@ class LLMClient:
             return []
 
     async def get_provider_status(self) -> dict:
-        """Get status of both providers."""
+        """Get status of all providers."""
+        openrouter_ok = await self._is_openrouter_available()
         gemini_ok = await self._is_gemini_available()
 
         ollama_ok = False
@@ -326,7 +530,20 @@ class LLMClient:
         except Exception:
             pass
 
+        # Determine primary based on availability chain
+        primary = None
+        if openrouter_ok:
+            primary = "openrouter"
+        elif gemini_ok:
+            primary = "gemini"
+        elif ollama_ok:
+            primary = "ollama"
+
         return {
+            "openrouter": {
+                "available": openrouter_ok,
+                "model": self.openrouter_model,
+            },
             "gemini": {
                 "available": gemini_ok,
                 "model": self.gemini_model,
@@ -336,7 +553,7 @@ class LLMClient:
                 "model": self.ollama_model,
                 "host": self.ollama_host,
             },
-            "primary": "gemini" if gemini_ok else "ollama" if ollama_ok else None,
+            "primary": primary,
         }
 
 

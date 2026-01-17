@@ -10,11 +10,11 @@ import App from "./App.tsx"
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <BrowserRouter>
-      <AuthProvider>
-        <ConvexClientProvider>
+      <ConvexClientProvider>
+        <AuthProvider>
           <App />
-        </ConvexClientProvider>
-      </AuthProvider>
+        </AuthProvider>
+      </ConvexClientProvider>
     </BrowserRouter>
   </StrictMode>
 )

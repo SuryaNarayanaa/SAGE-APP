@@ -10,7 +10,9 @@ import {
   Sparkles,
   Clock,
   X,
-  Upload
+  Upload,
+  Video,
+  Headphones,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -28,6 +30,8 @@ import { cn } from "@/lib/utils"
 import { useAuth } from "@/providers/AuthProvider"
 import { useSageAgent, useRateLimits } from "@/hooks/useConvexAgent"
 import { useFileUpload } from "@/hooks/useAPI"
+import { CitationModal, type CitationData } from "./CitationModal"
+import { useNavigate } from "react-router-dom"
 
 /**
  * ASK SAGE COMPONENT - Connected to AI Service with Agent Support
@@ -41,9 +45,15 @@ import { useFileUpload } from "@/hooks/useAPI"
 
 interface Source {
   name: string
+  sourceType?: "pdf" | "web" | "video" | "audio" | "image" | "graph" | string
   page?: number
   snippet?: string
   url?: string
+  documentId?: string
+  chunkId?: string
+  timestampStart?: number
+  timestampEnd?: number
+  relevanceScore?: number
 }
 
 interface Message {
@@ -81,8 +91,11 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
   const [input, setInput] = React.useState("")
   const [useWebSearch, setUseWebSearch] = React.useState(true)
   const [selectedDocIds, setSelectedDocIds] = React.useState<string[]>([])
+  const [selectedCitation, setSelectedCitation] = React.useState<CitationData | null>(null)
+  const [isCitationModalOpen, setIsCitationModalOpen] = React.useState(false)
   const messagesEndRef = React.useRef<HTMLDivElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
+  const navigate = useNavigate()
   
   const { userId, isAuthenticated } = useAuth()
   const { uploadFile } = useFileUpload()
@@ -170,6 +183,46 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault()
       handleSend()
+    }
+  }
+
+  // Handle citation click - open modal with full details
+  const handleCitationClick = (source: Source) => {
+    setSelectedCitation({
+      name: source.name,
+      sourceType: source.sourceType,
+      snippet: source.snippet,
+      page: source.page,
+      timestampStart: source.timestampStart,
+      timestampEnd: source.timestampEnd,
+      url: source.url,
+      documentId: source.documentId,
+      chunkId: source.chunkId,
+      relevanceScore: source.relevanceScore,
+    })
+    setIsCitationModalOpen(true)
+  }
+
+  // Navigate to document viewer
+  const handleNavigateToDocument = (documentId: string, page?: number) => {
+    // Navigate to document detail page
+    // Page parameter can be used by the viewer to scroll to the right page
+    const url = `/documents/${documentId}${page ? `?page=${page}` : ""}`
+    navigate(url)
+  }
+
+  // Get icon for source type
+  const getSourceIcon = (source: Source) => {
+    switch (source.sourceType) {
+      case "web":
+        return <Globe className="w-2.5 h-2.5 text-muted-foreground group-hover:text-primary transition-colors" />
+      case "video":
+      case "youtube":
+        return <Video className="w-2.5 h-2.5 text-muted-foreground group-hover:text-primary transition-colors" />
+      case "audio":
+        return <Headphones className="w-2.5 h-2.5 text-muted-foreground group-hover:text-primary transition-colors" />
+      default:
+        return <FileText className="w-2.5 h-2.5 text-muted-foreground group-hover:text-primary transition-colors" />
     }
   }
 
@@ -264,21 +317,22 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
                   <button 
                     key={j} 
                     className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-muted/20 border border-border/40 text-[10px] hover:bg-muted/40 hover:border-primary/30 transition-all group backdrop-blur-sm"
-                    onClick={() => {
-                      if (src.url) window.open(src.url, '_blank')
-                    }}
+                    onClick={() => handleCitationClick(src)}
+                    title={src.snippet ? `"${src.snippet.slice(0, 100)}..."` : "View citation details"}
                   >
                     <div className="w-3.5 h-3.5 rounded bg-background/50 flex items-center justify-center shrink-0 border border-border/30">
-                      {src.url ? (
-                        <Globe className="w-2.5 h-2.5 text-muted-foreground group-hover:text-primary transition-colors" />
-                      ) : (
-                        <FileText className="w-2.5 h-2.5 text-muted-foreground group-hover:text-primary transition-colors" />
-                      )}
+                      {getSourceIcon(src)}
                     </div>
                     <span className="font-medium truncate max-w-[140px] text-muted-foreground group-hover:text-foreground transition-colors font-mono">
                       {src.name}
                     </span>
                     {src.page && <span className="text-muted-foreground/60 font-mono">P.{src.page}</span>}
+                    {src.timestampStart !== undefined && (
+                      <span className="text-muted-foreground/60 font-mono flex items-center gap-0.5">
+                        <Clock className="w-2.5 h-2.5" />
+                        {Math.floor(src.timestampStart / 60)}:{String(Math.floor(src.timestampStart % 60)).padStart(2, "0")}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -484,6 +538,17 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
           </div>
         </div>
       </div>
+
+      {/* Citation Modal */}
+      <CitationModal
+        citation={selectedCitation}
+        isOpen={isCitationModalOpen}
+        onClose={() => {
+          setIsCitationModalOpen(false)
+          setSelectedCitation(null)
+        }}
+        onNavigateToDocument={handleNavigateToDocument}
+      />
     </div>
   )
 }

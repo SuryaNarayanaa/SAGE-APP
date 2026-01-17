@@ -72,10 +72,12 @@ export const upsertUser = mutation({
  */
 export const getCurrentUser = query({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
   },
   handler: async (ctx: any, args: any) => {
-    const user = await ctx.db.get(args.userId);
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) return null;
+    const user = await ctx.db.get(userId);
     return user;
   },
 });
@@ -222,12 +224,14 @@ export const getWorkspaceBySlug = query({
  */
 export const getUserWorkspaces = query({
   args: {
-    userId: v.id("users"),
+    userId: v.string(),
   },
   handler: async (ctx: any, args: any) => {
+    const userId = ctx.db.normalizeId("users", args.userId);
+    if (!userId) return [];
     const ownedWorkspaces = await ctx.db
       .query("workspaces")
-      .withIndex("by_owner", (q: any) => q.eq("ownerId", args.userId))
+      .withIndex("by_owner", (q: any) => q.eq("ownerId", userId))
       .collect();
 
     return ownedWorkspaces;
@@ -363,5 +367,183 @@ export const getWorkspaceStats = query({
       processingDocuments: documents.filter((d: any) => d.status === "processing")
         .length,
     };
+  },
+});
+
+// ============================================================================
+// USER LLM PREFERENCES
+// ============================================================================
+
+/**
+ * Get user's LLM preferences
+ */
+export const getUserLLMPreferences = query({
+  args: {
+    userId: v.id("users"),
+  },
+  handler: async (ctx: any, args: any) => {
+    const prefs = await ctx.db
+      .query("userLLMPreferences")
+      .withIndex("by_user", (q: any) => q.eq("userId", args.userId))
+      .first();
+
+    if (!prefs) {
+      // Return default preferences
+      return {
+        userId: args.userId,
+        hasOpenRouterKey: false,
+        openrouterModel: null,
+        preferredProvider: "default",
+        temperature: 0.7,
+        maxTokens: 2048,
+      };
+    }
+
+    // Don't return the actual API key, just whether it exists
+    return {
+      userId: prefs.userId,
+      hasOpenRouterKey: !!prefs.openrouterApiKey,
+      openrouterModel: prefs.openrouterModel,
+      preferredProvider: prefs.preferredProvider || "default",
+      temperature: prefs.temperature || 0.7,
+      maxTokens: prefs.maxTokens || 2048,
+      updatedAt: prefs.updatedAt,
+    };
+  },
+});
+
+/**
+ * Get user's OpenRouter API key (internal use only - returns actual key)
+ */
+export const getUserOpenRouterKey = query({
+  args: {
+    userId: v.id("users"),
+  },
+  handler: async (ctx: any, args: any) => {
+    const prefs = await ctx.db
+      .query("userLLMPreferences")
+      .withIndex("by_user", (q: any) => q.eq("userId", args.userId))
+      .first();
+
+    if (!prefs || !prefs.openrouterApiKey) {
+      return null;
+    }
+
+    return {
+      apiKey: prefs.openrouterApiKey,
+      model: prefs.openrouterModel,
+    };
+  },
+});
+
+/**
+ * Save user's LLM preferences (including OpenRouter API key)
+ */
+export const saveUserLLMPreferences = mutation({
+  args: {
+    userId: v.id("users"),
+    openrouterApiKey: v.optional(v.string()),
+    openrouterModel: v.optional(v.string()),
+    preferredProvider: v.optional(v.union(
+      v.literal("openrouter"),
+      v.literal("gemini"),
+      v.literal("ollama"),
+      v.literal("default")
+    )),
+    temperature: v.optional(v.number()),
+    maxTokens: v.optional(v.number()),
+  },
+  handler: async (ctx: any, args: any) => {
+    const { userId, ...updates } = args;
+
+    // Check if preferences already exist
+    const existing = await ctx.db
+      .query("userLLMPreferences")
+      .withIndex("by_user", (q: any) => q.eq("userId", userId))
+      .first();
+
+    // Clean updates - remove undefined values but keep empty string (to clear API key)
+    const cleanUpdates: any = {};
+    for (const [key, value] of Object.entries(updates)) {
+      if (value !== undefined) {
+        cleanUpdates[key] = value;
+      }
+    }
+    cleanUpdates.updatedAt = Date.now();
+
+    if (existing) {
+      // Update existing preferences
+      await ctx.db.patch(existing._id, cleanUpdates);
+      return existing._id;
+    } else {
+      // Create new preferences
+      const prefsId = await ctx.db.insert("userLLMPreferences", {
+        userId,
+        ...cleanUpdates,
+        createdAt: Date.now(),
+      });
+      return prefsId;
+    }
+  },
+});
+
+/**
+ * Delete user's OpenRouter API key
+ */
+export const deleteUserOpenRouterKey = mutation({
+  args: {
+    userId: v.id("users"),
+  },
+  handler: async (ctx: any, args: any) => {
+    const prefs = await ctx.db
+      .query("userLLMPreferences")
+      .withIndex("by_user", (q: any) => q.eq("userId", args.userId))
+      .first();
+
+    if (prefs) {
+      await ctx.db.patch(prefs._id, {
+        openrouterApiKey: undefined,
+        updatedAt: Date.now(),
+      });
+    }
+
+    return { success: true };
+  },
+});
+
+/**
+ * Validate an OpenRouter API key by making a test request
+ */
+export const validateOpenRouterKey = mutation({
+  args: {
+    apiKey: v.string(),
+  },
+  handler: async (_ctx: any, args: any) => {
+    try {
+      // Make a simple API call to validate the key
+      const response = await fetch("https://openrouter.ai/api/v1/models", {
+        headers: {
+          "Authorization": `Bearer ${args.apiKey}`,
+        },
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        return {
+          valid: true,
+          modelCount: data.data?.length || 0,
+        };
+      } else {
+        return {
+          valid: false,
+          error: `API returned ${response.status}`,
+        };
+      }
+    } catch (error: any) {
+      return {
+        valid: false,
+        error: error.message || "Failed to validate key",
+      };
+    }
   },
 });

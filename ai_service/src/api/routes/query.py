@@ -28,8 +28,11 @@ class QueryRequest(BaseModel):
     query_id: Optional[str] = Field(None, description="Convex Query ID for tracking")
     document_ids: Optional[List[str]] = Field(None, description="Filter to specific documents")
     use_web_search: bool = Field(True, description="Include web search")
-    max_contexts: int = Field(10, description="Maximum context chunks to use")
+    max_contexts: int = Field(5, description="Maximum context chunks to use (default: 5)")
     stream: bool = Field(False, description="Stream the response")
+    # User LLM preferences
+    user_openrouter_key: Optional[str] = Field(None, description="User's OpenRouter API key")
+    user_model: Optional[str] = Field(None, description="User's preferred model")
 
 
 class NeuralQueryRequest(BaseModel):
@@ -41,8 +44,11 @@ class NeuralQueryRequest(BaseModel):
     expand_query: bool = Field(True, description="Enable query expansion")
     rerank: bool = Field(True, description="Enable cross-encoder reranking")
     use_web_search: bool = Field(True, description="Include web search")
-    max_contexts: int = Field(10, description="Maximum context chunks to use")
+    max_contexts: int = Field(5, description="Maximum context chunks to use (default: 5)")
     stream: bool = Field(False, description="Stream the response")
+    # User LLM preferences
+    user_openrouter_key: Optional[str] = Field(None, description="User's OpenRouter API key")
+    user_model: Optional[str] = Field(None, description="User's preferred model")
 
 
 class SearchRequest(BaseModel):
@@ -118,6 +124,8 @@ async def ask_question(request: QueryRequest):
             question=request.question,
             search_result=search_result,
             max_contexts=request.max_contexts,
+            user_openrouter_key=request.user_openrouter_key,
+            user_model=request.user_model,
         )
 
         # Format response
@@ -207,6 +215,8 @@ async def neural_query(request: NeuralQueryRequest):
             question=request.question,
             search_result=search_result,
             max_contexts=request.max_contexts,
+            user_openrouter_key=request.user_openrouter_key,
+            user_model=request.user_model,
         )
 
         # Format response

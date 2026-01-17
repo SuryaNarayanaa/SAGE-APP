@@ -115,6 +115,8 @@ class AnswerSynthesizer:
         search_result: HybridSearchResult,
         max_contexts: int = 10,
         include_web_answer: bool = True,
+        user_openrouter_key: str = None,
+        user_model: str = None,
     ) -> SynthesizedAnswer:
         """
         Generate an answer from search results.
@@ -124,6 +126,8 @@ class AnswerSynthesizer:
             search_result: Hybrid search result
             max_contexts: Maximum contexts to use
             include_web_answer: Include web search answer
+            user_openrouter_key: User's own OpenRouter API key (optional)
+            user_model: User's preferred model (optional)
 
         Returns:
             SynthesizedAnswer with citations
@@ -142,6 +146,8 @@ class AnswerSynthesizer:
                     prompt=f"Answer the following user question. Note that no specific document context was found for this query.\n\nUser Question: {question}",
                     system_prompt="You are SAGE, a helpful AI assistant. Answer the user's question. If it's a greeting, respond naturally. If it's a specific question that requires document context you don't have, politely explain that you couldn't find relevant information in the uploaded documents.",
                     temperature=self.temperature,
+                    user_openrouter_key=user_openrouter_key,
+                    model=user_model,
                 )
                 return SynthesizedAnswer(
                     question=question,
@@ -168,6 +174,8 @@ class AnswerSynthesizer:
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 temperature=self.temperature,
+                user_openrouter_key=user_openrouter_key,
+                model=user_model,
             )
 
             # Extract used citations from answer

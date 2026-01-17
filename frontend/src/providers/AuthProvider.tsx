@@ -4,11 +4,15 @@
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { useMutation } from "convex/react";
+import { api } from "../../../convex/_generated/api";
+import { isConvexConfigured } from "./ConvexClientProvider";
 
 const API_BASE_URL = "http://localhost:8000";
 
 interface User {
   id: string;
+  convexId?: string;
   email: string;
   name: string;
   avatarUrl?: string;
@@ -35,6 +39,7 @@ const USER_STORAGE_KEY = "sage_user";
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const upsertUser = useMutation(api.users.upsertUser);
   
   // Load persisted user on mount and verify with backend
   useEffect(() => {
@@ -51,6 +56,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const response = await fetch(`${API_BASE_URL}/health`);
             if (!response.ok) {
               console.warn("Backend not available, using cached user data");
+            } else if (isConvexConfigured) {
+              // Sync with Convex if configured to get real Convex ID
+              try {
+                const convexId = await upsertUser({
+                  email: parsedUser.email,
+                  name: parsedUser.name,
+                });
+                if (convexId && convexId !== parsedUser.convexId) {
+                  const updatedUser = { ...parsedUser, convexId };
+                  setUser(updatedUser);
+                  localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(updatedUser));
+                }
+              } catch (e) {
+                console.warn("Failed to sync with Convex:", e);
+              }
             }
           } catch {
             console.warn("Backend not reachable, using cached user data");
@@ -65,7 +85,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     initAuth();
-  }, []);
+  }, [upsertUser]);
 
   const login = useCallback(async (email: string, name: string) => {
     setIsLoading(true);
@@ -74,8 +94,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // For now, we generate a consistent user ID based on email
       const userId = `user_${btoa(email).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`;
       
+      let convexId = undefined;
+      if (isConvexConfigured) {
+        try {
+          convexId = await upsertUser({ email, name });
+        } catch (e) {
+          console.error("Failed to sync user with Convex:", e);
+        }
+      }
+
       const newUser: User = {
         id: userId,
+        convexId,
         email,
         name,
         role: "user",
@@ -103,7 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [upsertUser]);
 
   const logout = useCallback(() => {
     setUser(null);

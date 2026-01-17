@@ -33,6 +33,7 @@ from .routes.query import router as query_router
 from .routes.graph import router as graph_router
 from .routes.batch import router as batch_router
 from .routes.notifications import router as notifications_router
+from .routes.llm import router as llm_router
 
 
 # Configure structured logging
@@ -94,15 +95,20 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"✗ Neo4j connection failed: {e}")
 
-    # Check LLM providers (Gemini primary, Ollama fallback)
+    # Check LLM providers (OpenRouter primary, Gemini fallback 1, Ollama fallback 2)
     llm_status = await check_llm_providers()
-    if llm_status.get("primary") == "gemini":
-        logger.info(f"✓ Gemini LLM available (model: {llm_status['gemini'].get('model')})")
+    if llm_status.get("primary") == "openrouter":
+        logger.info(f"✓ OpenRouter LLM available (model: {llm_status['openrouter'].get('model')})")
+    elif llm_status.get("primary") == "gemini":
+        logger.info(
+            f"✓ Gemini LLM available as fallback (model: {llm_status['gemini'].get('model')})"
+        )
+        logger.warning("✗ OpenRouter not available, using Gemini fallback")
     elif llm_status.get("primary") == "ollama":
         logger.info(
             f"✓ Ollama LLM available as fallback (model: {llm_status['ollama'].get('model')})"
         )
-        logger.warning("✗ Gemini not available, using Ollama fallback")
+        logger.warning("✗ OpenRouter and Gemini not available, using Ollama fallback")
     else:
         logger.warning("✗ No LLM provider available")
 
@@ -241,6 +247,7 @@ app.include_router(query_router)
 app.include_router(graph_router)
 app.include_router(batch_router)
 app.include_router(notifications_router)
+app.include_router(llm_router)
 
 
 # ==================== CORE ENDPOINTS ====================
