@@ -6,6 +6,7 @@ Coordinates entity extraction, chunk storage, and relationship creation.
 import logging
 from typing import Optional
 
+from ..config.settings import settings
 from ..ingestion.connectors.base import ParserResult
 from ..processing.chunking import (
     ChunkingStrategy,
@@ -31,26 +32,51 @@ logger = logging.getLogger(__name__)
 class GraphBuilder:
     """
     Orchestrates the construction of the knowledge graph.
-    Handles chunking, embedding, entity extraction, and storage.
+
+    Handles the complete pipeline from parsed content to stored knowledge graph:
+    1. Text chunking with configurable strategies
+    2. Embedding generation for semantic search
+    3. Named entity extraction
+    4. Neo4j storage with relationships
+
+    Attributes:
+        neo4j: Neo4j client for graph storage.
+        chunker: Text chunking implementation.
+        embedder: Embedding generator for vectors.
+        extractor: Entity extraction implementation.
+        chunking_strategy: Current chunking strategy.
+
+    Example:
+        >>> builder = GraphBuilder()
+        >>> doc = await builder.build_from_parser_result(
+        ...     result=parser_result,
+        ...     document_id="doc_123",
+        ...     filename="report.pdf",
+        ...     file_type="pdf"
+        ... )
+        >>> print(f"Created {doc.chunk_count} chunks, {doc.entity_count} entities")
     """
 
     def __init__(
         self,
-        neo4j: Neo4jClient = None,
-        chunker: TextChunker | SemanticChunker = None,
-        embedder: EmbeddingGenerator = None,
-        extractor: EntityExtractor = None,
+        neo4j: Neo4jClient | None = None,
+        chunker: TextChunker | SemanticChunker | None = None,
+        embedder: EmbeddingGenerator | None = None,
+        extractor: EntityExtractor | None = None,
         chunking_strategy: ChunkingStrategy = ChunkingStrategy.PARAGRAPH,
-    ):
+    ) -> None:
         """
-        Initialize graph builder.
+        Initialize graph builder with optional dependency injection.
+
+        All parameters are optional and default to module-level singletons.
+        Pass custom instances for testing or specialized configurations.
 
         Args:
-            neo4j: Neo4j client instance
-            chunker: Text chunker instance
-            embedder: Embedding generator instance
-            extractor: Entity extractor instance
-            chunking_strategy: Strategy for text chunking
+            neo4j: Neo4j client instance. Defaults to module singleton.
+            chunker: Text chunker instance. Defaults based on chunking_strategy.
+            embedder: Embedding generator instance. Defaults to module singleton.
+            extractor: Entity extractor instance. Defaults to module singleton.
+            chunking_strategy: Strategy for text chunking (paragraph, semantic, fixed).
         """
         self.neo4j = neo4j or neo4j_client
         self.chunker = chunker or get_chunker(chunking_strategy)
@@ -64,26 +90,49 @@ class GraphBuilder:
         document_id: str,
         filename: str,
         file_type: str,
-        user_id: Optional[str] = None,
-        convex_document_id: Optional[str] = None,
-        convex_storage_id: Optional[str] = None,
+        user_id: str | None = None,
+        convex_document_id: str | None = None,
+        convex_storage_id: str | None = None,
         extract_entities: bool = True,
     ) -> SourceDocument:
         """
-        Build knowledge graph from a parser result.
+        Build complete knowledge graph from a parser result.
+
+        This is the main method for processing documents. It performs:
+        1. Creates SourceDocument node in Neo4j
+        2. Chunks the content based on chunking_strategy
+        3. Generates embeddings for each chunk
+        4. Optionally extracts named entities and relationships
+        5. Links all nodes with appropriate relationships
+
+        On failure, performs automatic rollback to clean up partial data.
 
         Args:
-            result: Parsed content result
-            document_id: Unique document ID
-            filename: Original filename
-            file_type: File type
-            user_id: User who owns the document
-            convex_document_id: Convex document reference
-            convex_storage_id: Convex storage reference
-            extract_entities: Whether to extract entities
+            result: Parsed content result from IngestionOrchestrator.
+            document_id: Unique document ID for graph storage.
+            filename: Original filename for display.
+            file_type: File type (pdf, audio, video, image, web, youtube).
+            user_id: User who owns the document (for multi-tenant isolation).
+            convex_document_id: Convex document ID for backend sync.
+            convex_storage_id: Convex storage ID for file retrieval.
+            extract_entities: Whether to extract named entities. Defaults to True.
 
         Returns:
-            Created SourceDocument
+            SourceDocument with populated chunk_count and entity_count.
+
+        Raises:
+            Exception: Re-raises any processing error after rollback attempt.
+
+        Example:
+            >>> result = await orchestrator.process("report.pdf")
+            >>> if result.success:
+            ...     doc = await builder.build_from_parser_result(
+            ...         result=result,
+            ...         document_id="doc_123",
+            ...         filename="report.pdf",
+            ...         file_type="pdf",
+            ...         user_id="user_456"
+            ...     )
         """
         logger.info(f"Building knowledge graph for: {filename}")
 
@@ -227,7 +276,7 @@ class GraphBuilder:
         self,
         document_id: str,
         extract_entities: bool = True,
-        similarity_threshold: float = 0.8,
+        similarity_threshold: float | None = None,
     ) -> dict:
         """
         Build knowledge graph from an existing document in Neo4j.
@@ -236,10 +285,16 @@ class GraphBuilder:
             document_id: Document ID
             extract_entities: Whether to extract entities
             similarity_threshold: Threshold for similarity edges
+                (defaults to settings.chunk_similarity_threshold)
 
         Returns:
             Statistics about created nodes and edges
         """
+        threshold = (
+            similarity_threshold
+            if similarity_threshold is not None
+            else settings.chunk_similarity_threshold
+        )
         logger.info(f"Building knowledge graph for existing document: {document_id}")
 
         # Get chunks
@@ -286,7 +341,7 @@ class GraphBuilder:
                     stats["relationship_count"] += len(relationships)
 
         # Add similarity edges
-        sim_edges = await self.add_chunk_similarity_edges(document_id, similarity_threshold)
+        sim_edges = await self.add_chunk_similarity_edges(document_id, threshold)
         stats["relationship_count"] += sim_edges
 
         # Update document status
@@ -394,7 +449,7 @@ class GraphBuilder:
         return RelationType.RELATED_TO
 
     async def add_chunk_similarity_edges(
-        self, document_id: str, similarity_threshold: float = 0.8
+        self, document_id: str, similarity_threshold: float | None = None
     ) -> int:
         """
         Create SIMILAR_TO relationships between similar chunks.
@@ -404,10 +459,16 @@ class GraphBuilder:
         Args:
             document_id: Document to process
             similarity_threshold: Minimum similarity for edge creation
+                (defaults to settings.chunk_similarity_threshold)
 
         Returns:
             Number of edges created
         """
+        threshold = (
+            similarity_threshold
+            if similarity_threshold is not None
+            else settings.chunk_similarity_threshold
+        )
         chunks = await self.neo4j.get_chunks_by_document(document_id)
 
         if len(chunks) < 2:
@@ -419,7 +480,7 @@ class GraphBuilder:
             for chunk2 in chunks[i + 1 :]:
                 similarity = self.embedder.compute_similarity(chunk1.embedding, chunk2.embedding)
 
-                if similarity >= similarity_threshold:
+                if similarity >= threshold:
                     relationship = Relationship(
                         source_id=chunk1.id,
                         target_id=chunk2.id,

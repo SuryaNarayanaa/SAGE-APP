@@ -437,6 +437,59 @@ class ConvexClient:
             logger.error(f"Failed to get document: {e}")
             return None
 
+    async def save_query_result(
+        self,
+        query_id: str,
+        answer: str,
+        metadata: Optional[dict] = None,
+        status: str = "completed",
+    ) -> bool:
+        """
+        Save query result to Convex.
 
-# Global Convex client instance
-convex_client = ConvexClient()
+        Args:
+            query_id: Query ID
+            answer: Generated answer
+            metadata: Additional metadata
+            status: Query status
+
+        Returns:
+            True if successful
+        """
+        try:
+            args = {
+                "queryId": query_id,
+                "answer": answer,
+                "status": status,
+            }
+            if metadata:
+                args["metadata"] = metadata
+
+            result = await self.call_mutation("queries:updateResult", args)
+            return result is not None
+        except Exception as e:
+            logger.error(f"Failed to save query result: {e}")
+            return False
+
+    async def save_citations(self, query_id: str, citations: list[dict]) -> bool:
+        """
+        Save citations for a query.
+
+        Args:
+            query_id: Query ID
+            citations: List of citation objects
+
+        Returns:
+            True if successful
+        """
+        try:
+            result = await self.call_mutation(
+                "queries:saveCitations", {"queryId": query_id, "citations": citations}
+            )
+            return result is not None
+        except Exception as e:
+            logger.error(f"Failed to save citations: {e}")
+            return False
+
+
+# Global Convex client instance removed - use dependency injection

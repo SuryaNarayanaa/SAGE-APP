@@ -56,15 +56,18 @@ class ConnectionManager:
 
         async def listener(event: str, job: Job):
             if job_id in self.job_subscriptions:
+                # Use camelCase for frontend compatibility
                 message = {
                     "type": "job_update",
                     "event": event,
-                    "job_id": job.id,
+                    "jobId": job.id,
+                    "job_id": job.id,  # Keep snake_case for backward compatibility
                     "status": job.status.value,
                     "progress": job.progress,
                     "message": job.message,
+                    "currentStep": job.current_step.value if job.current_step else None,
                     "current_step": job.current_step.value if job.current_step else None,
-                    "updated_at": job.completed_at.isoformat()
+                    "updatedAt": job.completed_at.isoformat()
                     if job.completed_at
                     else job.started_at.isoformat()
                     if job.started_at
@@ -108,7 +111,7 @@ manager = ConnectionManager()
 async def websocket_endpoint(websocket: WebSocket):
     """
     WebSocket endpoint for real-time notifications.
-    Clients can subscribe to job updates by sending {"action": "subscribe", "job_id": "..."}
+    Clients can subscribe to job updates by sending {"action": "subscribe", "jobId": "..."}
     """
     await manager.connect(websocket)
     try:
@@ -118,7 +121,8 @@ async def websocket_endpoint(websocket: WebSocket):
             action = data.get("action")
 
             if action == "subscribe":
-                job_id = data.get("job_id")
+                # Support both camelCase and snake_case
+                job_id = data.get("jobId") or data.get("job_id")
                 if job_id:
                     await manager.subscribe(websocket, job_id)
                     # Send current state immediately
@@ -127,10 +131,12 @@ async def websocket_endpoint(websocket: WebSocket):
                         await manager.send_personal_message(
                             {
                                 "type": "job_state",
+                                "jobId": job.id,
                                 "job_id": job.id,
                                 "status": job.status.value,
                                 "progress": job.progress,
                                 "message": job.message,
+                                "currentStep": job.current_step.value if job.current_step else None,
                                 "current_step": job.current_step.value
                                 if job.current_step
                                 else None,
@@ -141,6 +147,10 @@ async def websocket_endpoint(websocket: WebSocket):
                         await manager.send_personal_message(
                             {"type": "error", "message": f"Job {job_id} not found"}, websocket
                         )
+                else:
+                    await manager.send_personal_message(
+                        {"type": "error", "message": "Missing job_id or jobId"}, websocket
+                    )
 
             elif action == "ping":
                 await manager.send_personal_message({"type": "pong"}, websocket)

@@ -5,12 +5,16 @@ Verifies API keys and attaches user context to requests.
 
 import logging
 from typing import Optional
-from fastapi import HTTPException, Security, Depends
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from ..auth.models import UserContext, APIKeyScope
-from ..auth.api_keys import hash_api_key, extract_key_prefix
-from ..services.convex_client import convex_client
+from fastapi import Depends, HTTPException, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from ..api.dependencies import get_convex_client
+from ..auth.api_keys import extract_key_prefix
+from ..auth.models import UserContext
+
+# from ..services.convex_client import convex_client
+from ..services.convex_client import ConvexClient
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +24,7 @@ security = HTTPBearer(auto_error=False)
 
 async def verify_api_key(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+    convex_client: ConvexClient = Depends(get_convex_client),
 ) -> UserContext:
     """
     Verify API key and return user context.
@@ -177,6 +182,7 @@ def require_any_scope(*scopes: str):
 # Optional authentication - doesn't fail if no key provided
 async def optional_auth(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security),
+    convex_client: ConvexClient = Depends(get_convex_client),
 ) -> Optional[UserContext]:
     """
     Optional authentication dependency.
@@ -206,6 +212,6 @@ async def optional_auth(
         return None
 
     try:
-        return await verify_api_key(credentials)
+        return await verify_api_key(credentials, convex_client)
     except HTTPException:
         return None

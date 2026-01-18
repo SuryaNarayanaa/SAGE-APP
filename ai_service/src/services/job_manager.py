@@ -4,16 +4,16 @@ Provides progress tracking, status updates, and job queue management.
 """
 
 import asyncio
-from typing import Optional, Callable, Any
-from dataclasses import dataclass, field
-from datetime import datetime
-from enum import Enum
 import logging
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Callable, Optional
 
-from ..services.convex_client import convex_client
-
+# from ..services.convex_client import convex_client
+from ..api.dependencies import get_convex_client
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +186,7 @@ class JobManager:
         job.started_at = datetime.now()
 
         if self.sync_to_convex:
+            convex_client = get_convex_client()
             await convex_client.update_document_status(job.document_id, "processing")
 
         await self._notify_listeners(job_id, "started", job)
@@ -238,6 +239,7 @@ class JobManager:
 
         # Sync to Convex
         if self.sync_to_convex:
+            convex_client = get_convex_client()
             await convex_client.update_job_progress(
                 job.document_id, step.value, overall_progress, message
             )
@@ -261,6 +263,7 @@ class JobManager:
             job.step_history[-1].completed_at = datetime.now()
 
         if self.sync_to_convex:
+            convex_client = get_convex_client()
             await convex_client.update_document_status(
                 job.document_id, "completed", metadata=result
             )
@@ -303,6 +306,7 @@ class JobManager:
             logger.error(f"Job {job_id} failed: {error}")
 
             if self.sync_to_convex:
+                convex_client = get_convex_client()
                 await convex_client.update_document_status(job.document_id, "failed", error=error)
 
         await self._notify_listeners(job_id, "failed", job)

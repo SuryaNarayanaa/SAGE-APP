@@ -10,14 +10,19 @@ import uuid
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field, ConfigDict
 
 from ...config.settings import settings
-from ...ingestion.orchestrator import orchestrator
-from ...knowledge_graph.graph_builder import graph_builder
-from ...knowledge_graph.neo4j_client import neo4j_client
-from ...services.convex_client import convex_client
+
+# from ...ingestion.orchestrator import orchestrator  # Removed
+from ...ingestion.orchestrator import IngestionOrchestrator
+from ...knowledge_graph.graph_builder import GraphBuilder
+from ...knowledge_graph.neo4j_client import neo4j_client  # Still global for now
+
+# from ...services.convex_client import convex_client # Removed
+from ...services.convex_client import ConvexClient
+from ..dependencies import get_convex_client, get_graph_builder, get_orchestrator
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["ingestion"])
@@ -57,11 +62,13 @@ class ProcessURLRequest(BaseModel):
 class ProcessResponse(BaseModel):
     """Response from processing request."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     success: bool
-    document_id: str
+    document_id: str = Field(..., alias="documentId")
     message: str
-    chunk_count: int = 0
-    entity_count: int = 0
+    chunk_count: int = Field(0, alias="chunkCount")
+    entity_count: int = Field(0, alias="entityCount")
 
 
 class SupportedTypesResponse(BaseModel):
@@ -82,7 +89,13 @@ class BatchDeleteRequest(BaseModel):
 
 
 @router.post("/process", response_model=ProcessResponse)
-async def process_document(request: ProcessRequest, background_tasks: BackgroundTasks):
+async def process_document(
+    request: ProcessRequest,
+    background_tasks: BackgroundTasks,
+    convex_client: ConvexClient = Depends(get_convex_client),
+    orchestrator: IngestionOrchestrator = Depends(get_orchestrator),
+    graph_builder: GraphBuilder = Depends(get_graph_builder),
+) -> ProcessResponse:
     """
     Process a document from Convex storage.
 
@@ -106,7 +119,10 @@ async def process_document(request: ProcessRequest, background_tasks: Background
                 if file_size > max_size:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"File too large. Maximum size: {settings.max_file_size_mb}MB, got: {file_size / (1024 * 1024):.2f}MB",
+                        detail=(
+                            f"File too large. Maximum size: {settings.max_file_size_mb}MB, "
+                            f"got: {file_size / (1024 * 1024):.2f}MB"
+                        ),
                     )
 
                 # Determine file extension
@@ -186,7 +202,11 @@ async def process_document(request: ProcessRequest, background_tasks: Background
 
 
 @router.post("/process-url", response_model=ProcessResponse)
-async def process_url(request: ProcessURLRequest):
+async def process_url(
+    request: ProcessURLRequest,
+    orchestrator: IngestionOrchestrator = Depends(get_orchestrator),
+    graph_builder: GraphBuilder = Depends(get_graph_builder),
+) -> ProcessResponse:
     """
     Process a URL (web page or YouTube video).
 
@@ -228,8 +248,12 @@ async def process_url(request: ProcessURLRequest):
 
 @router.post("/process-file", response_model=ProcessResponse)
 async def process_file(
-    file: UploadFile = File(...), document_id: Optional[str] = None, user_id: Optional[str] = None
-):
+    file: UploadFile = File(...),
+    document_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    orchestrator: IngestionOrchestrator = Depends(get_orchestrator),
+    graph_builder: GraphBuilder = Depends(get_graph_builder),
+) -> ProcessResponse:
     """
     Process an uploaded file directly.
 
@@ -248,7 +272,10 @@ async def process_file(
         if file_size > max_size:
             raise HTTPException(
                 status_code=413,
-                detail=f"File too large. Maximum size: {settings.max_file_size_mb}MB, got: {file_size / (1024 * 1024):.2f}MB",
+                detail=(
+                    f"File too large. Maximum size: {settings.max_file_size_mb}MB, "
+                    f"got: {file_size / (1024 * 1024):.2f}MB"
+                ),
             )
 
         # Save to temp file
@@ -374,7 +401,10 @@ async def get_documents(user_id: Optional[str] = None, limit: int = 50):
 
 
 @router.delete("/document/{document_id}")
-async def delete_document(document_id: str):
+async def delete_document(
+    document_id: str,
+    convex_client: ConvexClient = Depends(get_convex_client),
+):
     """Delete a document and all its associated data from Neo4j and Convex."""
     try:
         # First, get the document to find its convex_document_id
@@ -410,7 +440,10 @@ async def delete_document(document_id: str):
 
 
 @router.post("/documents/batch-delete")
-async def delete_documents_batch(request: BatchDeleteRequest):
+async def delete_documents_batch(
+    request: BatchDeleteRequest,
+    convex_client: ConvexClient = Depends(get_convex_client),
+):
     """Delete multiple documents and their associated data from Neo4j and Convex."""
     try:
         # First, get all documents to find their convex_document_ids
@@ -446,7 +479,11 @@ async def delete_documents_batch(request: BatchDeleteRequest):
 class WebhookDeleteRequest(BaseModel):
     """Webhook request for document deletion from Convex."""
 
-    document_id: str = Field(..., description="Convex document ID to delete from graph")
+    model_config = ConfigDict(populate_by_name=True)
+
+    document_id: str = Field(
+        ..., alias="documentId", description="Convex document ID to delete from graph"
+    )
 
 
 @router.post("/webhook/delete")
@@ -490,7 +527,11 @@ async def webhook_delete_document(request: WebhookDeleteRequest):
 class BatchWebhookDeleteRequest(BaseModel):
     """Webhook request for batch document deletion from Convex."""
 
-    document_ids: list[str] = Field(..., description="List of Convex document IDs to delete")
+    model_config = ConfigDict(populate_by_name=True)
+
+    document_ids: list[str] = Field(
+        ..., alias="documentIds", description="List of Convex document IDs to delete"
+    )
 
 
 @router.post("/webhook/batch-delete")
@@ -528,6 +569,8 @@ async def webhook_batch_delete_documents(request: BatchWebhookDeleteRequest):
 
 
 @router.get("/supported-types", response_model=SupportedTypesResponse)
-async def get_supported_types():
+async def get_supported_types(
+    orchestrator: IngestionOrchestrator = Depends(get_orchestrator),
+):
     """Get list of supported file types for ingestion."""
     return SupportedTypesResponse(types=orchestrator.get_supported_types())

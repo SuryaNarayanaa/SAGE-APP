@@ -129,6 +129,20 @@ class Settings(BaseSettings):
     hybrid_weight_graph: float = Field(default=0.3, description="Weight for graph search in hybrid")
     hybrid_weight_web: float = Field(default=0.2, description="Weight for web search in hybrid")
 
+    # Similarity and Confidence Thresholds
+    similarity_threshold: float = Field(
+        default=0.7, description="Default similarity threshold for deduplication and matching"
+    )
+    entity_confidence_threshold: float = Field(
+        default=0.3, description="Minimum confidence for entity extraction"
+    )
+    chunk_similarity_threshold: float = Field(
+        default=0.8, description="Threshold for chunk similarity edges in knowledge graph"
+    )
+    rerank_score_threshold: float = Field(
+        default=0.5, description="Minimum score for reranked results"
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

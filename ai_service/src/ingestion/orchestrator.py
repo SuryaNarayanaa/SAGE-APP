@@ -7,7 +7,6 @@ import asyncio
 import logging
 import mimetypes
 from pathlib import Path
-from typing import Optional
 
 from .connectors.base import BaseParser, ParserResult
 from .connectors.image_parser import ImageParser
@@ -57,11 +56,27 @@ logger = logging.getLogger(__name__)
 class IngestionOrchestrator:
     """
     Orchestrates the document ingestion pipeline.
+
     Routes sources to appropriate parsers and manages processing.
+    Supports PDF, images, audio, video, YouTube, web pages, and office documents.
+
+    Attributes:
+        parsers: List of available parser instances.
+
+    Example:
+        >>> orchestrator = IngestionOrchestrator()
+        >>> result = await orchestrator.process("document.pdf")
+        >>> if result.success:
+        ...     print(f"Parsed {len(result.contents)} content blocks")
     """
 
-    def __init__(self):
-        """Initialize orchestrator with all available parsers."""
+    def __init__(self) -> None:
+        """
+        Initialize orchestrator with all available parsers.
+
+        Automatically detects and loads optional parsers (audio, video, YouTube,
+        office) if their dependencies are available.
+        """
         self.parsers: list[BaseParser] = [
             PDFParser(),
             ImageParser(),
@@ -91,15 +106,25 @@ class IngestionOrchestrator:
             for ext in parser.supported_extensions:
                 self._extension_map[ext] = parser
 
-    def get_parser(self, source: str | Path) -> Optional[BaseParser]:
+    def get_parser(self, source: str | Path) -> BaseParser | None:
         """
         Get the appropriate parser for a source.
 
+        Determines the correct parser based on:
+        1. URL patterns (for web and YouTube)
+        2. File extension
+        3. MIME type detection
+
         Args:
-            source: File path or URL
+            source: File path or URL to parse.
 
         Returns:
-            Matching parser or None
+            Matching parser instance, or None if no parser can handle the source.
+
+        Example:
+            >>> parser = orchestrator.get_parser("video.mp4")
+            >>> print(parser.__class__.__name__)
+            'VideoParser'
         """
         source_str = str(source).lower()
 
@@ -148,18 +173,29 @@ class IngestionOrchestrator:
 
         return None
 
-    async def process(
-        self, source: str | Path, parser_options: Optional[dict] = None
-    ) -> ParserResult:
+    async def process(self, source: str | Path, parser_options: dict | None = None) -> ParserResult:
         """
         Process a source through the appropriate parser.
 
+        This is the main entry point for document processing. It automatically
+        detects the file type and routes to the correct parser.
+
         Args:
-            source: File path or URL to process
-            parser_options: Optional parser-specific configuration
+            source: File path or URL to process.
+            parser_options: Optional parser-specific configuration (e.g., OCR settings).
 
         Returns:
-            ParserResult with parsed content
+            ParserResult containing:
+                - success: Whether parsing succeeded
+                - contents: List of ParsedContent blocks
+                - metadata: Document metadata
+                - error: Error message if failed
+
+        Example:
+            >>> result = await orchestrator.process("/path/to/document.pdf")
+            >>> if result.success:
+            ...     for content in result.contents:
+            ...         print(content.content[:100])
         """
         parser = self.get_parser(source)
 
@@ -210,5 +246,4 @@ class IngestionOrchestrator:
         return result
 
 
-# Singleton instance
-orchestrator = IngestionOrchestrator()
+# Singleton instance removed - use dependency injection

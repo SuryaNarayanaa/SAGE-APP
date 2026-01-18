@@ -3,19 +3,22 @@ Query API routes for search and answer generation.
 Handles RAG queries, search operations, and citation retrieval.
 """
 
-from typing import Optional, List
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
-import logging
-import json
 import asyncio
+import json
+import logging
+from typing import List, Optional
 
-from ...retrieval.hybrid_retriever import hybrid_retriever, RetrievalSource
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, ConfigDict
+
 from ...generation.synthesizer import synthesizer
 from ...knowledge_graph.neo4j_client import neo4j_client
-from ...services.convex_client import convex_client
+from ...retrieval.hybrid_retriever import hybrid_retriever
 
+# from ...services.convex_client import convex_client # Removed
+from ...services.convex_client import ConvexClient
+from ..dependencies import get_convex_client
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/query", tags=["query"])
@@ -24,84 +27,125 @@ router = APIRouter(prefix="/query", tags=["query"])
 class QueryRequest(BaseModel):
     """Request for RAG query."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     question: str = Field(..., description="User question")
-    query_id: Optional[str] = Field(None, description="Convex Query ID for tracking")
-    document_ids: Optional[List[str]] = Field(None, description="Filter to specific documents")
-    use_web_search: bool = Field(True, description="Include web search")
-    max_contexts: int = Field(5, description="Maximum context chunks to use (default: 5)")
+    query_id: Optional[str] = Field(
+        None, alias="queryId", description="Convex Query ID for tracking"
+    )
+    document_ids: Optional[List[str]] = Field(
+        None, alias="documentIds", description="Filter to specific documents"
+    )
+    use_web_search: bool = Field(True, alias="useWebSearch", description="Include web search")
+    max_contexts: int = Field(
+        5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
+    )
     stream: bool = Field(False, description="Stream the response")
     # User LLM preferences
-    user_openrouter_key: Optional[str] = Field(None, description="User's OpenRouter API key")
-    user_model: Optional[str] = Field(None, description="User's preferred model")
+    user_openrouter_key: Optional[str] = Field(
+        None, alias="userOpenRouterKey", description="User's OpenRouter API key"
+    )
+    user_model: Optional[str] = Field(None, alias="userModel", description="User's preferred model")
 
 
 class NeuralQueryRequest(BaseModel):
     """Request for advanced Neural Query."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     question: str = Field(..., description="User question")
-    query_id: Optional[str] = Field(None, description="Convex Query ID for tracking")
-    document_ids: Optional[List[str]] = Field(None, description="Filter to specific documents")
-    expand_query: bool = Field(True, description="Enable query expansion")
+    query_id: Optional[str] = Field(
+        None, alias="queryId", description="Convex Query ID for tracking"
+    )
+    document_ids: Optional[List[str]] = Field(
+        None, alias="documentIds", description="Filter to specific documents"
+    )
+    expand_query: bool = Field(True, alias="expandQuery", description="Enable query expansion")
     rerank: bool = Field(True, description="Enable cross-encoder reranking")
-    use_web_search: bool = Field(True, description="Include web search")
-    max_contexts: int = Field(5, description="Maximum context chunks to use (default: 5)")
+    use_web_search: bool = Field(True, alias="useWebSearch", description="Include web search")
+    max_contexts: int = Field(
+        5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
+    )
     stream: bool = Field(False, description="Stream the response")
     # User LLM preferences
-    user_openrouter_key: Optional[str] = Field(None, description="User's OpenRouter API key")
-    user_model: Optional[str] = Field(None, description="User's preferred model")
+    user_openrouter_key: Optional[str] = Field(
+        None, alias="userOpenRouterKey", description="User's OpenRouter API key"
+    )
+    user_model: Optional[str] = Field(None, alias="userModel", description="User's preferred model")
 
 
 class SearchRequest(BaseModel):
     """Request for search without answer generation."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     query: str = Field(..., description="Search query")
-    query_id: Optional[str] = Field(None, description="Convex Query ID for tracking")
-    top_k: int = Field(10, description="Number of results")
-    search_type: str = Field("hybrid", description="Search type: vector, graph, web, or hybrid")
-    document_ids: Optional[List[str]] = Field(None, description="Filter to specific documents")
+    query_id: Optional[str] = Field(
+        None, alias="queryId", description="Convex Query ID for tracking"
+    )
+    top_k: int = Field(10, alias="topK", description="Number of results")
+    search_type: str = Field(
+        "hybrid", alias="searchType", description="Search type: vector, graph, web, or hybrid"
+    )
+    document_ids: Optional[List[str]] = Field(
+        None, alias="documentIds", description="Filter to specific documents"
+    )
 
 
 class EntitySearchRequest(BaseModel):
     """Request for entity-based search."""
 
-    entity_name: str = Field(..., description="Entity name to search for")
-    include_related: bool = Field(True, description="Include related entities")
+    model_config = ConfigDict(populate_by_name=True)
+
+    entity_name: str = Field(..., alias="entityName", description="Entity name to search for")
+    include_related: bool = Field(
+        True, alias="includeRelated", description="Include related entities"
+    )
 
 
 class CitationResponse(BaseModel):
     """Response with citation details."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     index: int
-    source_type: str
+    source_type: str = Field(..., alias="sourceType")
     snippet: str
-    document_id: Optional[str]
-    chunk_id: Optional[str]
-    page_number: Optional[int]
-    timestamp_start: Optional[float]
-    timestamp_end: Optional[float]
+    document_id: Optional[str] = Field(None, alias="documentId")
+    chunk_id: Optional[str] = Field(None, alias="chunkId")
+    page_number: Optional[int] = Field(None, alias="pageNumber")
+    timestamp_start: Optional[float] = Field(None, alias="timestampStart")
+    timestamp_end: Optional[float] = Field(None, alias="timestampEnd")
     url: Optional[str]
 
 
 class QueryResponse(BaseModel):
     """Response from RAG query."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     question: str
     answer: str
     citations: List[CitationResponse]
     confidence: float
-    web_answer: Optional[str]
+    web_answer: Optional[str] = Field(None, alias="webAnswer")
 
 
 class SearchResultResponse(BaseModel):
     """Response from search."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     query: str
     results: List[dict]
-    total_count: int
+    total_count: int = Field(..., alias="totalCount")
 
 
 @router.post("/ask", response_model=QueryResponse)
-async def ask_question(request: QueryRequest):
+async def ask_question(
+    request: QueryRequest,
+    convex_client: ConvexClient = Depends(get_convex_client),
+):
     """
     Ask a question and get an answer with citations.
 
@@ -193,7 +237,10 @@ async def ask_question(request: QueryRequest):
 
 
 @router.post("/neural-query", response_model=QueryResponse)
-async def neural_query(request: NeuralQueryRequest):
+async def neural_query(
+    request: NeuralQueryRequest,
+    convex_client: ConvexClient = Depends(get_convex_client),
+):
     """
     Advanced Neural Query with expansion and reranking.
 
@@ -286,7 +333,10 @@ async def neural_query(request: NeuralQueryRequest):
 
 
 @router.post("/global-search", response_model=SearchResultResponse)
-async def global_search(request: SearchRequest):
+async def global_search(
+    request: SearchRequest,
+    convex_client: ConvexClient = Depends(get_convex_client),
+):
     """
     Comprehensive Global Search across all data sources.
 

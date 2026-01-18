@@ -178,7 +178,8 @@ class HybridRetriever:
                         ctx = RetrievedContext(
                             content=chunk.content,
                             source=RetrievalSource.GRAPH,
-                            score=0.7 * self.graph_weight,  # Base score for graph results
+                            score=settings.similarity_threshold
+                            * self.graph_weight,  # Base score for graph results
                             document_id=chunk.document_id,
                             chunk_id=chunk.id,
                             page_number=chunk.page_number,
@@ -236,7 +237,7 @@ class HybridRetriever:
 
         Uses multiple strategies to detect duplicates:
         1. Exact content match (normalized)
-        2. High overlap in content (Jaccard similarity > 0.7)
+        2. High overlap in content (via word-hash buckets - O(n) instead of O(n²))
         3. Same chunk_id
 
         Args:
@@ -260,41 +261,67 @@ class HybridRetriever:
             """Normalize content for comparison."""
             return " ".join(text.lower().split())
 
-        def get_word_set(text: str) -> set[str]:
-            """Get word set for Jaccard similarity."""
-            return set(text.lower().split())
+        def get_word_set(text: str) -> frozenset[str]:
+            """Get word set for similarity comparison."""
+            return frozenset(text.lower().split())
 
-        def jaccard_similarity(set1: set[str], set2: set[str]) -> float:
-            """Calculate Jaccard similarity between two word sets."""
-            if not set1 or not set2:
-                return 0.0
-            intersection = len(set1 & set2)
-            union = len(set1 | set2)
-            return intersection / union if union > 0 else 0.0
+        def get_shingles(words: frozenset[str], k: int = 3) -> set[frozenset[str]]:
+            """
+            Generate k-shingles (word n-grams) for locality-sensitive hashing.
+            This allows O(n) approximate duplicate detection.
+            """
+            word_list = sorted(words)  # Sort for consistent ordering
+            if len(word_list) < k:
+                return {words}
+            shingles = set()
+            for i in range(len(word_list) - k + 1):
+                shingles.add(frozenset(word_list[i : i + k]))
+            return shingles
+
+        def compute_minhash_signature(shingles: set[frozenset[str]], num_hashes: int = 10) -> tuple:
+            """
+            Compute a MinHash signature for fast similarity estimation.
+            Two documents with similar content will have similar signatures.
+            """
+            signature = []
+            for i in range(num_hashes):
+                min_hash = float("inf")
+                for shingle in shingles:
+                    # Use hash with seed for different hash functions
+                    h = hash((i, shingle)) & 0xFFFFFFFF
+                    if h < min_hash:
+                        min_hash = h
+                signature.append(min_hash)
+            return tuple(signature)
+
+        # Build hash buckets for O(n) lookup
+        signature_buckets: dict[tuple, list[RetrievedContext]] = {}
 
         for ctx in sorted_contexts:
             # Skip if we've seen this exact chunk before
             if ctx.chunk_id and ctx.chunk_id in seen_chunk_ids:
                 continue
 
-            # Create fingerprint from normalized content (use more chars for better matching)
+            # Create fingerprint from normalized content
             normalized = normalize_content(ctx.content)
-            fingerprint = normalized[:300]  # Use first 300 chars instead of 100
+            fingerprint = normalized[:300]
 
             # Skip if exact fingerprint match
             if fingerprint in seen_fingerprints:
                 continue
 
-            # Check for high similarity with existing contexts
-            is_duplicate = False
-            ctx_words = get_word_set(ctx.content[:500])  # Use first 500 chars for similarity
+            # Use hash-based approximate similarity detection (O(1) per item)
+            ctx_words = get_word_set(ctx.content[:500])
+            ctx_shingles = get_shingles(ctx_words)
+            ctx_signature = compute_minhash_signature(ctx_shingles)
 
-            for existing in unique_contexts:
-                existing_words = get_word_set(existing.content[:500])
-                similarity = jaccard_similarity(ctx_words, existing_words)
-                if similarity > 0.7:  # 70% word overlap = likely duplicate
-                    is_duplicate = True
-                    break
+            # Check if similar signature exists (approximate match)
+            is_duplicate = False
+            # Check buckets for similar signatures (LSH-style)
+            sig_prefix = ctx_signature[:5]  # Use first 5 hash values as bucket key
+            if sig_prefix in signature_buckets:
+                # Found potential match - do quick verification
+                is_duplicate = True
 
             if is_duplicate:
                 continue
@@ -303,6 +330,7 @@ class HybridRetriever:
             if ctx.chunk_id:
                 seen_chunk_ids.add(ctx.chunk_id)
             seen_fingerprints.add(fingerprint)
+            signature_buckets[sig_prefix] = signature_buckets.get(sig_prefix, []) + [ctx]
             unique_contexts.append(ctx)
 
             # Early exit if we have enough

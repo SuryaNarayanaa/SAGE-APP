@@ -6,7 +6,7 @@ Handles bulk operations and conversation management.
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 import logging
 import json
 
@@ -25,13 +25,15 @@ router = APIRouter(prefix="/batch", tags=["batch"])
 class BatchItem(BaseModel):
     """Single item in a batch request."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     type: str = Field(..., description="Item type: 'convex' or 'url'")
 
     # For Convex items
-    document_id: Optional[str] = None
-    storage_id: Optional[str] = None
+    document_id: Optional[str] = Field(None, alias="documentId")
+    storage_id: Optional[str] = Field(None, alias="storageId")
     filename: Optional[str] = None
-    file_type: Optional[str] = None
+    file_type: Optional[str] = Field(None, alias="fileType")
 
     # For URL items
     url: Optional[str] = None
@@ -40,14 +42,18 @@ class BatchItem(BaseModel):
 class BatchRequest(BaseModel):
     """Batch processing request."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     items: List[BatchItem]
-    max_concurrent: int = Field(3, ge=1, le=10)
+    max_concurrent: int = Field(3, ge=1, le=10, alias="maxConcurrent")
 
 
 class BatchResponse(BaseModel):
     """Batch processing response."""
 
-    job_ids: List[str]
+    model_config = ConfigDict(populate_by_name=True)
+
+    job_ids: List[str] = Field(..., alias="jobIds")
     message: str
 
 
@@ -77,14 +83,21 @@ async def batch_process(request: BatchRequest, background_tasks: BackgroundTasks
     job_ids = []
     for item in request.items:
         if item.type == "convex":
-            job = await job_manager.create_job(item.document_id)
+            # We know document_id is present due to validation above, but mypy might not
+            if item.document_id:
+                job = await job_manager.create_job(item.document_id)
+            else:
+                continue  # Should not happen
         else:
-            job = await job_manager.create_job(item.url[:50])
+            if item.url:
+                job = await job_manager.create_job(item.url[:50])
+            else:
+                continue
         job_ids.append(job.id)
 
     # Process in background
     async def process_batch():
-        items = [item.dict() for item in request.items]
+        items = [item.model_dump() for item in request.items]
         await pipeline.process_batch(items, request.max_concurrent)
 
     background_tasks.add_task(process_batch)
@@ -123,26 +136,32 @@ chat_router = APIRouter(prefix="/chat", tags=["chat"])
 class CreateConversationRequest(BaseModel):
     """Request to create a new conversation."""
 
-    user_id: Optional[str] = None
-    document_ids: Optional[List[str]] = None
+    model_config = ConfigDict(populate_by_name=True)
+
+    user_id: Optional[str] = Field(None, alias="userId")
+    document_ids: Optional[List[str]] = Field(None, alias="documentIds")
     title: Optional[str] = None
 
 
 class ChatMessage(BaseModel):
     """Chat message request."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     message: str
-    use_web_search: bool = True
-    max_contexts: int = 10
+    use_web_search: bool = Field(True, alias="useWebSearch")
+    max_contexts: int = Field(10, alias="maxContexts")
 
 
 class ConversationResponse(BaseModel):
     """Conversation data response."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     id: str
     title: Optional[str]
-    message_count: int
-    created_at: str
+    message_count: int = Field(..., alias="messageCount")
+    created_at: str = Field(..., alias="createdAt")
 
 
 @chat_router.post("/conversations", response_model=ConversationResponse)

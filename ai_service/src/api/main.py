@@ -6,35 +6,37 @@ It provides endpoints for document ingestion, RAG queries,
 knowledge graph operations, conversation management, and more.
 """
 
+import asyncio
+import logging
+import sys
 from contextlib import asynccontextmanager
+from typing import Any
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
-import logging
-import sys
-import asyncio
-from typing import Optional
 
 from ..config.settings import settings
+from ..ingestion.orchestrator import IngestionOrchestrator
 from ..knowledge_graph.neo4j_client import neo4j_client
-from ..services.convex_client import convex_client
-from ..utils.cache import cache_manager
 from ..middleware.rate_limit import (
     RateLimitMiddleware,
     RequestLoggingMiddleware,
     RequestValidationMiddleware,
     rate_limiter,
 )
+from ..services.convex_client import ConvexClient
+from ..utils.cache import cache_manager
+from .dependencies import init_dependencies
+from .routes.batch import router as batch_router
+from .routes.graph import router as graph_router
 
 # Import all routers
 from .routes.ingest import router as ingest_router
-from .routes.query import router as query_router
-from .routes.graph import router as graph_router
-from .routes.batch import router as batch_router
-from .routes.notifications import router as notifications_router
 from .routes.llm import router as llm_router
-
+from .routes.notifications import router as notifications_router
+from .routes.query import router as query_router
 
 # Configure structured logging
 logging.basicConfig(
@@ -85,12 +87,20 @@ async def lifespan(app: FastAPI):
     logger.info("Starting SAGE AI Service...")
     logger.info("=" * 50)
 
-    # Connect to Neo4j
-    neo4j_connected = False
+    # Initialize dependencies
+    convex_client = ConvexClient()
+    # orchestrator singleton is still in module, but we should verify.
+    # Actually orchestrator.py still has `orchestrator = IngestionOrchestrator()`.
+    # I should use that one or create new? The task is "Refactor Singletons".
+    # I should remove the singleton from orchestrator.py too.
+    # But for now I'll create a new instance here.
+    orchestrator = IngestionOrchestrator()
+
+    init_dependencies(convex_client, neo4j_client, orchestrator)
+
     try:
         await neo4j_client.connect()
         await neo4j_client.initialize_schema()
-        neo4j_connected = True
         logger.info("✓ Neo4j connection established")
     except Exception as e:
         logger.warning(f"✗ Neo4j connection failed: {e}")
@@ -254,7 +264,7 @@ app.include_router(llm_router)
 
 
 @app.get("/", tags=["system"])
-async def root():
+async def root() -> dict[str, Any]:
     """Root endpoint - service info and available endpoints."""
     return {
         "service": "SAGE AI Service",
@@ -272,7 +282,7 @@ async def root():
 
 
 @app.get("/health", tags=["system"])
-async def health_check():
+async def health_check() -> dict[str, Any]:
     """
     Comprehensive health check endpoint.
 
@@ -325,7 +335,7 @@ async def health_check():
 
 
 @app.get("/config", tags=["system"])
-async def get_config():
+async def get_config() -> dict[str, Any]:
     """Get non-sensitive configuration values."""
     return {
         "chunking": {
@@ -354,7 +364,7 @@ async def get_config():
 
 
 @app.get("/stats", tags=["system"])
-async def get_stats():
+async def get_stats() -> dict[str, Any]:
     """Get service statistics."""
     from ..services.job_manager import job_manager
 
@@ -375,7 +385,7 @@ async def get_stats():
 
 
 @app.get("/workspace/stats", tags=["system"])
-async def get_workspace_stats(user_id: Optional[str] = None):
+async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
     """
     Get comprehensive workspace statistics.
 
@@ -489,14 +499,14 @@ async def get_workspace_stats(user_id: Optional[str] = None):
 
 
 @app.post("/cache/clear", tags=["system"])
-async def clear_cache():
+async def clear_cache() -> dict[str, str]:
     """Clear all caches."""
     await cache_manager.clear_all()
     return {"message": "All caches cleared"}
 
 
 @app.post("/maintenance/cleanup", tags=["system"])
-async def cleanup_orphaned_data():
+async def cleanup_orphaned_data() -> dict[str, Any] | JSONResponse:
     """
     Clean up orphaned data in the knowledge graph.
 
@@ -523,7 +533,7 @@ async def cleanup_orphaned_data():
 
 
 @app.get("/maintenance/consistency", tags=["system"])
-async def check_data_consistency():
+async def check_data_consistency() -> dict[str, Any] | JSONResponse:
     """
     Check data consistency in the knowledge graph.
 
@@ -548,7 +558,7 @@ async def check_data_consistency():
         )
 
 
-def run():
+def run() -> None:
     """Run the application with uvicorn."""
     import uvicorn
 

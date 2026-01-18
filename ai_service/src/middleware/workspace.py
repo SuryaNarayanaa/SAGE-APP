@@ -4,12 +4,15 @@ Ensures users can only access resources in their permitted workspaces.
 """
 
 import logging
-from typing import Optional
-from fastapi import HTTPException, Depends
 
+from fastapi import Depends, HTTPException
+
+from ..api.dependencies import get_convex_client
 from ..auth.models import UserContext
 from ..middleware.auth import verify_api_key
-from ..services.convex_client import convex_client
+
+# from ..services.convex_client import convex_client
+from ..services.convex_client import ConvexClient
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +21,7 @@ async def verify_workspace_access(
     workspace_id: str,
     user: UserContext = Depends(verify_api_key),
     required_permission: str = "read",
+    convex_client: ConvexClient = Depends(get_convex_client),
 ) -> UserContext:
     """
     Verify user has access to a specific workspace.
@@ -85,6 +89,7 @@ async def verify_document_access(
     document_id: str,
     user: UserContext = Depends(verify_api_key),
     required_permission: str = "read",
+    convex_client: ConvexClient = Depends(get_convex_client),
 ) -> tuple[UserContext, str]:
     """
     Verify user has access to a specific document.
@@ -181,7 +186,8 @@ def require_workspace_permission(permission: str):
     async def check_permission(
         workspace_id: str,
         user: UserContext = Depends(verify_api_key),
+        convex_client: ConvexClient = Depends(get_convex_client),
     ) -> UserContext:
-        return await verify_workspace_access(workspace_id, user, permission)
+        return await verify_workspace_access(workspace_id, user, permission, convex_client)
 
     return check_permission

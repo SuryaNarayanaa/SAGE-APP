@@ -5,7 +5,7 @@ Provides data for react-force-graph visualization.
 
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 import logging
 
 from ...knowledge_graph.neo4j_client import neo4j_client
@@ -21,6 +21,8 @@ router = APIRouter(prefix="/graph", tags=["graph"])
 class GraphNode(BaseModel):
     """Node in the visualization graph."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     id: str
     label: str
     type: str
@@ -32,6 +34,8 @@ class GraphNode(BaseModel):
 class GraphLink(BaseModel):
     """Link between nodes in the visualization graph."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     source: str
     target: str
     label: str
@@ -41,6 +45,8 @@ class GraphLink(BaseModel):
 class GraphData(BaseModel):
     """Complete graph data for visualization."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     nodes: List[GraphNode]
     links: List[GraphLink]
     stats: dict = {}
@@ -49,6 +55,8 @@ class GraphData(BaseModel):
 class ChunkInput(BaseModel):
     """Input chunk for entity extraction."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     id: str
     content: str
 
@@ -56,31 +64,39 @@ class ChunkInput(BaseModel):
 class ExtractEntitiesRequest(BaseModel):
     """Request to extract entities from chunks."""
 
-    document_id: str
+    model_config = ConfigDict(populate_by_name=True)
+
+    document_id: str = Field(..., alias="documentId")
     chunks: List[ChunkInput]
 
 
 class BuildGraphRequest(BaseModel):
     """Request to build knowledge graph from existing document."""
 
-    document_id: str
+    model_config = ConfigDict(populate_by_name=True)
+
+    document_id: str = Field(..., alias="documentId")
 
 
 class EntityExtractionResponse(BaseModel):
     """Response from entity extraction."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     entities: List[dict]
     triples: List[dict]
-    entity_count: int
+    entity_count: int = Field(..., alias="entityCount")
 
 
 class BuildGraphResponse(BaseModel):
     """Response from graph building."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     success: bool
-    node_count: int
-    relationship_count: int
-    entity_count: int
+    node_count: int = Field(..., alias="nodeCount")
+    relationship_count: int = Field(..., alias="relationshipCount")
+    entity_count: int = Field(..., alias="entityCount")
 
 
 @router.post("/extract-entities", response_model=EntityExtractionResponse)
@@ -183,9 +199,11 @@ ENTITY_COLORS = {
 @router.get("/document/{document_id}", response_model=GraphData)
 async def get_document_graph(
     document_id: str,
-    include_chunks: bool = Query(True, description="Include chunk nodes"),
-    include_entities: bool = Query(True, description="Include entity nodes"),
-    max_nodes: int = Query(100, description="Maximum nodes to return"),
+    include_chunks: bool = Query(True, alias="includeChunks", description="Include chunk nodes"),
+    include_entities: bool = Query(
+        True, alias="includeEntities", description="Include entity nodes"
+    ),
+    max_nodes: int = Query(100, alias="maxNodes", description="Maximum nodes to return"),
 ):
     """
     Get the knowledge graph for a specific document.
@@ -338,7 +356,7 @@ async def get_document_graph(
 async def get_entity_graph(
     entity_id: str,
     depth: int = Query(2, ge=1, le=4, description="Traversal depth"),
-    max_nodes: int = Query(50, description="Maximum nodes"),
+    max_nodes: int = Query(50, alias="maxNodes", description="Maximum nodes"),
 ):
     """
     Get the graph centered on a specific entity.
@@ -463,8 +481,10 @@ async def get_entity_graph(
 @router.get("/search", response_model=GraphData)
 async def search_graph(
     query: str = Query(..., description="Search query"),
-    entity_types: Optional[List[str]] = Query(None, description="Filter by entity types"),
-    max_nodes: int = Query(30, description="Maximum nodes"),
+    entity_types: Optional[List[str]] = Query(
+        None, alias="entityTypes", description="Filter by entity types"
+    ),
+    max_nodes: int = Query(30, alias="maxNodes", description="Maximum nodes"),
 ):
     """
     Search for entities and return as graph data.
@@ -615,8 +635,10 @@ async def get_graph_stats():
 
 @router.get("/full", response_model=GraphData)
 async def get_full_graph(
-    max_nodes: int = Query(200, ge=10, le=500, description="Maximum nodes to return"),
-    include_chunks: bool = Query(False, description="Include chunk nodes"),
+    max_nodes: int = Query(
+        200, alias="maxNodes", ge=10, le=500, description="Maximum nodes to return"
+    ),
+    include_chunks: bool = Query(False, alias="includeChunks", description="Include chunk nodes"),
 ):
     """
     Get the full knowledge graph for visualization.

@@ -1,8 +1,8 @@
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
 from pathlib import Path
-from ingestion.connectors.pdf_parser import PDFParser
-from ingestion.connectors.base import ParserResult, ContentType
+from src.ingestion.connectors.pdf_parser import PDFParser
+from src.ingestion.connectors.base import ParserResult, ContentType
 
 
 @pytest.fixture
@@ -107,5 +107,6 @@ def test_needs_ocr_true(parser):
 
 def test_needs_ocr_false(parser):
     content = MagicMock()
-    content.content = "This is some real text content that is long enough."
+    # Needs > 2 lines of text > 10 chars each
+    content.content = "This is a long enough line 1.\nThis is a long enough line 2.\nThis is a long enough line 3."
     assert parser._needs_ocr([content]) is False

@@ -4,7 +4,7 @@ Endpoints for managing LLM providers, user API keys, and model preferences.
 """
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from typing import Optional
 import logging
 
@@ -25,6 +25,8 @@ router = APIRouter(prefix="/llm", tags=["LLM Configuration"])
 class LLMProviderStatus(BaseModel):
     """Status of LLM providers."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     openrouter: dict
     gemini: dict
     ollama: dict
@@ -34,27 +36,35 @@ class LLMProviderStatus(BaseModel):
 class ValidateKeyRequest(BaseModel):
     """Request to validate an OpenRouter API key."""
 
-    api_key: str = Field(..., description="OpenRouter API key to validate")
+    model_config = ConfigDict(populate_by_name=True)
+
+    api_key: str = Field(..., alias="apiKey", description="OpenRouter API key to validate")
 
 
 class ValidateKeyResponse(BaseModel):
     """Response from key validation."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     valid: bool
     error: Optional[str] = None
-    model_count: Optional[int] = None
+    model_count: Optional[int] = Field(None, alias="modelCount")
 
 
 class TestGenerationRequest(BaseModel):
     """Request to test generation with a specific key."""
 
-    api_key: str = Field(..., description="OpenRouter API key")
+    model_config = ConfigDict(populate_by_name=True)
+
+    api_key: str = Field(..., alias="apiKey", description="OpenRouter API key")
     model: str = Field(default="nvidia/nemotron-3-nano-30b-a3b:free", description="Model to use")
     prompt: str = Field(default="Say hello in one sentence.", description="Test prompt")
 
 
 class TestGenerationResponse(BaseModel):
     """Response from test generation."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     success: bool
     response: Optional[str] = None
@@ -64,6 +74,8 @@ class TestGenerationResponse(BaseModel):
 
 class OpenRouterModel(BaseModel):
     """OpenRouter model info."""
+
+    model_config = ConfigDict(populate_by_name=True)
 
     id: str
     name: str
@@ -144,10 +156,10 @@ async def get_free_models(api_key: Optional[str] = None):
 
     Fetches models from OpenRouter and filters to only include free models
     (where both prompt and completion pricing are "0").
-    
+
     Args:
         api_key: Optional OpenRouter API key for authentication
-    
+
     Returns:
         List of free models with their details
     """
@@ -165,22 +177,23 @@ async def get_free_models(api_key: Optional[str] = None):
             pricing = model.get("pricing", {})
             prompt_price = pricing.get("prompt", "1")
             completion_price = pricing.get("completion", "1")
-            
+
             # Check if both prices are "0" or 0 (free)
-            is_free = (
-                (str(prompt_price) == "0" or prompt_price == 0) and
-                (str(completion_price) == "0" or completion_price == 0)
+            is_free = (str(prompt_price) == "0" or prompt_price == 0) and (
+                str(completion_price) == "0" or completion_price == 0
             )
-            
+
             if is_free:
-                free_models.append({
-                    "id": model.get("id"),
-                    "name": model.get("name", model.get("id")),
-                    "description": model.get("description"),
-                    "context_length": model.get("context_length"),
-                    "pricing": pricing,
-                    "top_provider": model.get("top_provider"),
-                })
+                free_models.append(
+                    {
+                        "id": model.get("id"),
+                        "name": model.get("name", model.get("id")),
+                        "description": model.get("description"),
+                        "context_length": model.get("context_length"),
+                        "pricing": pricing,
+                        "top_provider": model.get("top_provider"),
+                    }
+                )
 
         # Sort by name for easier browsing
         free_models.sort(key=lambda x: x.get("name", "").lower())

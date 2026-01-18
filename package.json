@@ -12,6 +12,7 @@
     "convex": "^1.31.4",
     "convex-helpers": "^0.1.111",
     "crypto": "^1.0.1",
+    "oh-my-opencode": "^2.14.0",
     "process": "^0.11.10"
   },
   "devDependencies": {

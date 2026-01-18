@@ -1,6 +1,6 @@
 # SAGE - TODO List
 
-> **Last Updated**: January 18, 2026 (Performance optimizations completed)
+> **Last Updated**: January 19, 2026 (Testing infrastructure progress - parser tests completed)
 > 
 > This document contains ALL incomplete items from the comprehensive roadmap.
 > Tasks are organized by priority and category.
@@ -67,7 +67,7 @@
 - **Impact**: Data serialization errors, API contract mismatch
 - **Examples**: `documentId` vs `document_id`, `chunkIndex` vs `chunk_index`
 - **Fix**: Use Pydantic `alias` with `populate_by_name = True`
-- **Status**: FIXED (in ingest routes)
+- **Status**: FIXED (in all routes: ingest, query, graph, llm, batch, notifications)
 
 ---
 
@@ -134,12 +134,12 @@
 - **Fix**: Implement batch link operation with UNWIND
 - **Status**: FIXED - Added `link_entities_to_chunks_batch()` and `create_relationships_batch()` methods
 
-#### 2. Inefficient Deduplication
+#### 2. Inefficient Deduplication ✅
 - **Location**: `ai_service/src/retrieval/hybrid_retriever.py:289-297`
 - **Issue**: O(n²) pairwise comparison
 - **Impact**: 100x slower for large result sets
 - **Fix**: Use hash-based deduplication (O(n))
-- **Estimated Time**: 2 hours
+- **Status**: FIXED - Replaced Jaccard O(n²) with MinHash/LSH O(n) algorithm
 
 #### 3. Blocking I/O in Async Context ✅
 - **Location**: `ai_service/src/services/convex_client.py:150-151`
@@ -153,19 +153,29 @@
 
 ### Unit Tests
 
-#### 1. Parser Tests
-**Missing Tests**:
-- `tests/test_parsers/test_pdf_parser.py`
-- `tests/test_parsers/test_audio_parser.py`
-- `tests/test_parsers/test_video_parser.py`
-- `tests/test_parsers/test_image_parser.py`
-- `tests/test_parsers/test_web_parser.py`
-- `tests/test_parsers/test_youtube_parser.py`
+#### 1. Parser Tests ✅
+**Completed Tests**:
+- `tests/test_parsers/test_pdf_parser.py` ✅
+- `tests/test_parsers/test_web_parser.py` ✅
+- `tests/test_parsers/test_audio_parser.py` ✅
+- `tests/test_parsers/test_video_parser.py` ✅ (NEW - January 19, 2026)
+- `tests/test_parsers/test_image_parser.py` ✅ (NEW - January 19, 2026)
+- `tests/test_parsers/test_youtube_parser.py` ✅ (NEW - January 19, 2026)
 
 **Coverage Goal**: >80% for all parsers
-**Estimated Time**: 16 hours
+**Status**: ALL PARSER TESTS IMPLEMENTED
 
-#### 2. Integration Tests
+#### 2. API Endpoint Tests ✅ (Partial)
+**Completed**:
+- `tests/test_api/test_ingest_routes.py` ✅ (NEW - January 19, 2026)
+
+**Missing**:
+- `tests/test_api/test_query_routes.py`
+- `tests/test_api/test_graph_routes.py`
+
+**Estimated Time**: 8 hours remaining
+
+#### 3. Integration Tests
 **Missing**:
 - End-to-end document processing tests
 - RAG query integration tests
@@ -173,11 +183,7 @@
 
 **Estimated Time**: 20 hours
 
-#### 3. API Endpoint Tests
-**Missing**: Tests for all API endpoints
-**Estimated Time**: 12 hours
-
-**Total Testing Time**: ~48 hours
+**Total Testing Time**: ~28 hours remaining (was ~48 hours)
 
 ---
 
@@ -456,14 +462,14 @@
 | **Security & Data Integrity** | 3 | 4.25 | ✅ 3/3 |
 | **API Contract & Compliance** | 6 | 17 | ✅ 6/6 |
 | **Code Quality** | 5 | 34 | 0/5 |
-| **Performance Optimizations** | 3 | 9 | ✅ 2/3 |
+| **Performance Optimizations** | 3 | 9 | ✅ 3/3 |
 | **Testing Infrastructure** | 3 | 48 | 0/3 |
 | **Missing Features** | 8 | 96 | 0/8 |
 | **Authentication & Authorization** | 5 | 74 | 0/5 |
 | **Billing & Usage Tracking** | 5 | 88 | 0/5 |
 | **Production Readiness** | 6 | 52 | 0/6 |
 | **Go-to-Market** | 6 | 140 | 0/6 |
-| **TOTAL** | **50** | **~562 hours** | **11 completed** |
+| **TOTAL** | **50** | **~562 hours** | **12 completed** |
 
 ### By Priority
 

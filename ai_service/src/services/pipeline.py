@@ -10,12 +10,16 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from ..api.dependencies import get_convex_client, get_orchestrator
 from ..generation.summarization import document_summarizer
-from ..ingestion.orchestrator import orchestrator
+
+# from ..ingestion.orchestrator import orchestrator
 from ..knowledge_graph.graph_builder import graph_builder
 from ..processing.chunking import Chunk, ChunkingStrategy, get_chunker
 from ..processing.embeddings import embedding_generator
-from ..services.convex_client import ConvexChunk, convex_client
+
+# from ..services.convex_client import ConvexChunk, convex_client
+from ..services.convex_client import ConvexChunk
 from ..services.job_manager import Job, JobStep, job_manager
 from ..utils.cache import cache_manager
 from ..utils.resilience import NETWORK_RETRY, retry_async
@@ -95,7 +99,7 @@ class EnhancedIngestionPipeline:
                 # Step 2: Parse
                 await job_manager.update_progress(job.id, JobStep.PARSING, 0, "Parsing document...")
 
-                result = await orchestrator.process(file_path)
+                result = await get_orchestrator().process(file_path)
 
                 if not result.success:
                     raise Exception(f"Parsing failed: {result.error}")
@@ -231,7 +235,7 @@ class EnhancedIngestionPipeline:
 
         output_path = settings.temp_dir / f"{storage_id}_{filename}"
 
-        success = await convex_client.download_file_streaming(storage_id, output_path)
+        success = await get_convex_client().download_file_streaming(storage_id, output_path)
 
         if success:
             return output_path
@@ -298,6 +302,7 @@ class EnhancedIngestionPipeline:
             )
 
         # Save chunks
+        convex_client = get_convex_client()
         await convex_client.save_chunks(document_id, convex_chunks)
 
         # Update document status with metadata
@@ -328,7 +333,7 @@ class EnhancedIngestionPipeline:
         try:
             await job_manager.update_progress(job.id, JobStep.PARSING, 0, f"Fetching {url}...")
 
-            result = await orchestrator.process(url)
+            result = await get_orchestrator().process(url)
 
             if not result.success:
                 raise Exception(f"URL processing failed: {result.error}")
