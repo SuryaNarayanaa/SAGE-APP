@@ -261,7 +261,7 @@ async def root():
         "version": "0.2.0",
         "status": "running",
         "endpoints": {
-            "ingestion": "/ingest",
+            "ingestion": "/api",
             "query": "/query",
             "graph": "/graph",
             "batch": "/batch",

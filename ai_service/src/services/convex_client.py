@@ -3,18 +3,17 @@ Convex integration layer for communicating with the Convex backend.
 Handles file downloads from Convex storage and webhook callbacks.
 """
 
-import asyncio
-from typing import Optional, Any
-from dataclasses import dataclass
+import atexit
 import logging
 import tempfile
-import os
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Optional
 
+import aiofiles
 import httpx
 
 from ..config.settings import settings
-
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +68,24 @@ class ConvexClient:
         self.timeout = timeout
         self._client: Optional[httpx.AsyncClient] = None
 
+        # Track temp files for cleanup
+        self._temp_files: list[Path] = []
+        atexit.register(self._cleanup_temp_files)
+
+    def _cleanup_temp_files(self):
+        """Clean up tracked temporary files on exit."""
+        if not self._temp_files:
+            return
+
+        logger.info(f"Cleaning up {len(self._temp_files)} temporary files")
+        for path in self._temp_files:
+            try:
+                if path.exists():
+                    path.unlink()
+            except Exception as e:
+                logger.warning(f"Failed to cleanup temp file {path}: {e}")
+        self._temp_files.clear()
+
     @property
     def client(self) -> httpx.AsyncClient:
         """Get HTTP client."""
@@ -87,6 +104,15 @@ class ConvexClient:
         if self._client:
             await self._client.aclose()
             self._client = None
+
+    async def __aenter__(self):
+        """Async context manager entry."""
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """Async context manager exit - ensures proper cleanup."""
+        await self.close()
+        return False
 
     async def get_storage_url(self, storage_id: str) -> Optional[str]:
         """
@@ -149,9 +175,13 @@ class ConvexClient:
                     tmp = tempfile.NamedTemporaryFile(suffix=f"_{filename}", delete=False)
                     output_path = Path(tmp.name)
                     tmp.close()
+                    # Track for cleanup
+                    self._temp_files.append(output_path)
 
                 output_path.parent.mkdir(parents=True, exist_ok=True)
-                output_path.write_bytes(response.content)
+                # Use async file I/O to avoid blocking the event loop
+                async with aiofiles.open(output_path, "wb") as f:
+                    await f.write(response.content)
 
                 logger.info(f"Downloaded file to: {output_path}")
                 return output_path
@@ -185,9 +215,10 @@ class ConvexClient:
 
                     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-                    with open(output_path, "wb") as f:
+                    # Use async file I/O to avoid blocking the event loop
+                    async with aiofiles.open(output_path, "wb") as f:
                         async for chunk in response.aiter_bytes(chunk_size):
-                            f.write(chunk)
+                            await f.write(chunk)
 
             logger.info(f"Streamed file to: {output_path}")
             return True
@@ -236,7 +267,7 @@ class ConvexClient:
         Returns:
             True if successful
         """
-        args = {"documentId": document_id, "status": status}
+        args: dict[str, Any] = {"documentId": document_id, "status": status}
         if error:
             args["error"] = error
         if metadata:

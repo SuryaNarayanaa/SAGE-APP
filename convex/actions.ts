@@ -62,7 +62,7 @@ export const triggerDocumentProcessing = action({
           throw new Error("URL not found in document metadata");
         }
 
-        const response: Response = await fetch(`${AI_SERVICE_URL}/ingest/process-url`, {
+        const response: Response = await fetch(`${AI_SERVICE_URL}/api/process-url`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -116,7 +116,7 @@ export const triggerDocumentProcessing = action({
       });
 
       // Call Python AI service with the file URL
-      const response = await fetch(`${AI_SERVICE_URL}/ingest/process`, {
+      const response = await fetch(`${AI_SERVICE_URL}/api/process`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -493,7 +493,7 @@ export const deleteFromAIService = internalAction({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/ingest/webhook/delete`, {
+      const response = await fetch(`${AI_SERVICE_URL}/api/webhook/delete`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -532,7 +532,7 @@ export const batchDeleteFromAIService = internalAction({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/ingest/webhook/batch-delete`, {
+      const response = await fetch(`${AI_SERVICE_URL}/api/webhook/batch-delete`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

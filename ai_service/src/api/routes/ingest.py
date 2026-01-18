@@ -20,26 +20,38 @@ from ...knowledge_graph.neo4j_client import neo4j_client
 from ...services.convex_client import convex_client
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/ingest", tags=["ingestion"])
+router = APIRouter(prefix="/api", tags=["ingestion"])
 
 
 class ProcessRequest(BaseModel):
     """Request to process a file from Convex storage."""
 
-    storage_id: str = Field(..., description="Convex file storage ID")
-    document_id: str = Field(..., description="Convex document ID")
+    storage_id: str = Field(..., description="Convex file storage ID", alias="storageId")
+    document_id: str = Field(..., description="Convex document ID", alias="documentId")
     filename: str = Field(..., description="Original filename")
-    file_type: str = Field(..., description="File type")
-    file_url: Optional[str] = Field(None, description="Direct URL to download the file")
-    callback_url: Optional[str] = Field(None, description="Webhook URL for completion callback")
+    file_type: str = Field(..., description="File type", alias="fileType")
+    file_url: Optional[str] = Field(
+        None, description="Direct URL to download the file", alias="fileUrl"
+    )
+    callback_url: Optional[str] = Field(
+        None, description="Webhook URL for completion callback", alias="callbackUrl"
+    )
+
+    class Config:
+        populate_by_name = True
 
 
 class ProcessURLRequest(BaseModel):
     """Request to process a URL."""
 
     url: str = Field(..., description="URL to process (web page or YouTube)")
-    document_id: Optional[str] = Field(None, description="Document ID (generated if not provided)")
-    user_id: Optional[str] = Field(None, description="User who owns the document")
+    document_id: Optional[str] = Field(
+        None, description="Document ID (generated if not provided)", alias="documentId"
+    )
+    user_id: Optional[str] = Field(None, description="User who owns the document", alias="userId")
+
+    class Config:
+        populate_by_name = True
 
 
 class ProcessResponse(BaseModel):
@@ -61,7 +73,12 @@ class SupportedTypesResponse(BaseModel):
 class BatchDeleteRequest(BaseModel):
     """Request to delete multiple documents."""
 
-    document_ids: list[str] = Field(..., description="List of document IDs to delete")
+    document_ids: list[str] = Field(
+        ..., description="List of document IDs to delete", alias="documentIds"
+    )
+
+    class Config:
+        populate_by_name = True
 
 
 @router.post("/process", response_model=ProcessResponse)

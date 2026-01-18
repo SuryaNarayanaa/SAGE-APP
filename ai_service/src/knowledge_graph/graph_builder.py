@@ -174,14 +174,23 @@ class GraphBuilder:
                     entity_count = len(entities)
                     logger.info(f"Created {entity_count} entities")
 
-                    # Link entities to chunks
-                    for entity in entities:
-                        if entity.source_chunk_id:
-                            await self.neo4j.link_entity_to_chunk(entity.id, entity.source_chunk_id)
+                    # Link entities to chunks in batch (fixes N+1 query problem)
+                    entity_chunk_links = [
+                        (entity.id, entity.source_chunk_id)
+                        for entity in entities
+                        if entity.source_chunk_id
+                    ]
+                    if entity_chunk_links:
+                        await self.neo4j.link_entities_to_chunks_batch(entity_chunk_links)
 
-                    # Create relationships from triples
+                    # Create relationships from triples in batch
+                    relationships = []
                     for triple in triples:
-                        await self._create_relationship_from_triple(triple, entities)
+                        rel = self._create_relationship_from_triple_sync(triple, entities)
+                        if rel:
+                            relationships.append(rel)
+                    if relationships:
+                        await self.neo4j.create_relationships_batch(relationships)
 
             # Update document status
             await self.neo4j.update_document_status(
@@ -214,6 +223,79 @@ class GraphBuilder:
                     pass  # Document may not exist if creation itself failed
             raise
 
+    async def build_from_existing_document(
+        self,
+        document_id: str,
+        extract_entities: bool = True,
+        similarity_threshold: float = 0.8,
+    ) -> dict:
+        """
+        Build knowledge graph from an existing document in Neo4j.
+
+        Args:
+            document_id: Document ID
+            extract_entities: Whether to extract entities
+            similarity_threshold: Threshold for similarity edges
+
+        Returns:
+            Statistics about created nodes and edges
+        """
+        logger.info(f"Building knowledge graph for existing document: {document_id}")
+
+        # Get chunks
+        chunks = await self.neo4j.get_chunks_by_document(document_id)
+        if not chunks:
+            raise ValueError(f"No chunks found for document {document_id}")
+
+        stats = {
+            "node_count": 0,
+            "relationship_count": 0,
+            "entity_count": 0,
+        }
+
+        # Extract entities
+        if extract_entities:
+            texts = [chunk.content for chunk in chunks]
+            entities, triples = await self.extractor.extract_entities_batch(
+                texts, source_document_id=document_id
+            )
+
+            if entities:
+                await self.neo4j.create_entities_batch(entities)
+                stats["entity_count"] = len(entities)
+                stats["node_count"] += len(entities)
+
+                # Link entities to chunks in batch
+                entity_chunk_links = [
+                    (entity.id, entity.source_chunk_id)
+                    for entity in entities
+                    if entity.source_chunk_id
+                ]
+                if entity_chunk_links:
+                    await self.neo4j.link_entities_to_chunks_batch(entity_chunk_links)
+                    stats["relationship_count"] += len(entity_chunk_links)
+
+                # Create relationships from triples in batch
+                relationships = []
+                for triple in triples:
+                    rel = self._create_relationship_from_triple_sync(triple, entities)
+                    if rel:
+                        relationships.append(rel)
+                if relationships:
+                    await self.neo4j.create_relationships_batch(relationships)
+                    stats["relationship_count"] += len(relationships)
+
+        # Add similarity edges
+        sim_edges = await self.add_chunk_similarity_edges(document_id, similarity_threshold)
+        stats["relationship_count"] += sim_edges
+
+        # Update document status
+        await self.neo4j.update_document_status(
+            document_id, status="completed", entity_count=stats["entity_count"]
+        )
+
+        return stats
+
     async def _create_relationship_from_triple(
         self, triple: Triple, entities: list[Entity]
     ) -> None:
@@ -244,6 +326,46 @@ class GraphBuilder:
         )
 
         await self.neo4j.create_relationship(relationship)
+
+    def _create_relationship_from_triple_sync(
+        self, triple: Triple, entities: list[Entity]
+    ) -> Optional[Relationship]:
+        """
+        Create a Relationship object from a triple (without saving to DB).
+
+        This is used for batch relationship creation to avoid N+1 queries.
+
+        Args:
+            triple: The triple to convert
+            entities: List of entities to find subject/object IDs
+
+        Returns:
+            Relationship object or None if subject/object not found
+        """
+        # Find entity IDs
+        subject_id = None
+        object_id = None
+
+        for entity in entities:
+            if entity.name.lower() == triple.subject.lower():
+                subject_id = entity.id
+            if entity.name.lower() == triple.object.lower():
+                object_id = entity.id
+
+        if not subject_id or not object_id:
+            return None
+
+        # Determine relationship type
+        relation_type = self._map_predicate_to_relation(triple.predicate)
+
+        return Relationship(
+            source_id=subject_id,
+            target_id=object_id,
+            relation_type=relation_type,
+            description=triple.predicate,
+            source_chunk_id=triple.source_chunk_id,
+            confidence=triple.confidence,
+        )
 
     def _map_predicate_to_relation(self, predicate: str) -> RelationType:
         """Map a predicate string to a RelationType."""
@@ -277,6 +399,8 @@ class GraphBuilder:
         """
         Create SIMILAR_TO relationships between similar chunks.
 
+        Uses batch operations to avoid N+1 query problem.
+
         Args:
             document_id: Document to process
             similarity_threshold: Minimum similarity for edge creation
@@ -289,8 +413,8 @@ class GraphBuilder:
         if len(chunks) < 2:
             return 0
 
-        edge_count = 0
-
+        # Collect all relationships that meet the threshold
+        relationships = []
         for i, chunk1 in enumerate(chunks):
             for chunk2 in chunks[i + 1 :]:
                 similarity = self.embedder.compute_similarity(chunk1.embedding, chunk2.embedding)
@@ -302,10 +426,13 @@ class GraphBuilder:
                         relation_type=RelationType.SIMILAR_TO,
                         confidence=similarity,
                     )
-                    await self.neo4j.create_relationship(relationship)
-                    edge_count += 1
+                    relationships.append(relationship)
 
-        return edge_count
+        # Create all relationships in batch
+        if relationships:
+            await self.neo4j.create_relationships_batch(relationships)
+
+        return len(relationships)
 
 
 # Default instance

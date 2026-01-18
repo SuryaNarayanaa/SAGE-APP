@@ -57,6 +57,9 @@ dependencies = [
     
     # Monitoring
     "prometheus-fastapi-instrumentator>=7.0",
+    
+    # Async I/O
+    "aiofiles>=23.0",
 ]
 
 [project.optional-dependencies]

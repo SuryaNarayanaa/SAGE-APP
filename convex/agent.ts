@@ -172,7 +172,7 @@ export const getDocumentInfo = action({
   handler: async (_ctx, args) => {
     try {
       const response = await fetch(
-        `http://localhost:8000/ingest/status/${args.documentId}`
+        `http://localhost:8000/api/status/${args.documentId}`
       );
 
       if (!response.ok) {
@@ -242,7 +242,7 @@ export const analyzeDocument = action({
     try {
       // Get document chunks
       const chunksResponse = await fetch(
-        `http://localhost:8000/ingest/document/${args.documentId}/chunks`
+        `http://localhost:8000/api/document/${args.documentId}/chunks`
       );
 
       if (!chunksResponse.ok) {

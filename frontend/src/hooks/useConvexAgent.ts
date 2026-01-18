@@ -322,7 +322,7 @@ export function useDocumentWorkflow() {
 
     try {
       // Use direct API call
-      const response = await fetch(`http://localhost:8000/ingest/process`, {
+      const response = await fetch(`http://localhost:8000/api/process`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -354,7 +354,7 @@ export function useDocumentWorkflow() {
     if (!workflowId) return null;
 
     try {
-      const response = await fetch(`http://localhost:8000/ingest/status/${workflowId}`);
+      const response = await fetch(`http://localhost:8000/api/status/${workflowId}`);
       
       if (!response.ok) {
         return { status: "unknown" };

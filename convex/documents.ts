@@ -196,7 +196,8 @@ export const deleteDocument = mutation({
     // Schedule cleanup of AI service data (Neo4j graph nodes)
     // Skip if this deletion was triggered by the AI service to avoid circular calls
     if (!args.skipAIServiceCleanup) {
-      await ctx.scheduler.runAfter(0, internal.actions.deleteFromAIService, {
+      // Schedule cleanup with a slight delay to ensure transaction commits fully
+      await ctx.scheduler.runAfter(100, internal.actions.deleteFromAIService, {
         documentId: documentIdString,
       });
     }

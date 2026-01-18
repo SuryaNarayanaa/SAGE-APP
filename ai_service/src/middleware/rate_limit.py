@@ -332,7 +332,7 @@ rate_limiter = RateLimiter(
         burst_size=100,
         endpoint_limits={
             "/query/ask": 60,  # More restrictive for LLM calls
-            "/ingest/process": 30,  # Limit ingestion
+            "/api/process": 30,  # Limit ingestion
         },
     )
 )

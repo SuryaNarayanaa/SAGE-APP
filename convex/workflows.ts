@@ -220,7 +220,7 @@ export const parseDocument = internalAction({
       }
 
       // Call AI service to parse
-      const response = await fetch(`${AI_SERVICE_URL}/ingest/parse`, {
+      const response = await fetch(`${AI_SERVICE_URL}/api/parse`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -259,7 +259,7 @@ export const chunkDocument = internalAction({
   },
   handler: async (_ctx, args): Promise<ChunkResult> => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/ingest/chunk`, {
+      const response = await fetch(`${AI_SERVICE_URL}/api/chunk`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -295,7 +295,7 @@ export const generateEmbeddings = internalAction({
   },
   handler: async (_ctx, args): Promise<EmbedResult> => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/ingest/embed`, {
+      const response = await fetch(`${AI_SERVICE_URL}/api/embed`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

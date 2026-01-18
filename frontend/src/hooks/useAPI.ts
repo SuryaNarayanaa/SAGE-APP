@@ -248,8 +248,8 @@ export function useUserDocuments(userId: string | undefined) {
       
       try {
         const url = userId 
-          ? `${API_BASE_URL}/ingest/documents?user_id=${userId}`
-          : `${API_BASE_URL}/ingest/documents`;
+          ? `${API_BASE_URL}/api/documents?user_id=${userId}`
+          : `${API_BASE_URL}/api/documents`;
         
         const response = await fetch(url);
         if (response.ok) {
@@ -288,7 +288,7 @@ export function useFileUpload() {
     const formData = new FormData();
     formData.append("file", file);
     
-    const response = await fetch(`${API_BASE_URL}/ingest/process-file?user_id=${userId}`, {
+    const response = await fetch(`${API_BASE_URL}/api/process-file?user_id=${userId}`, {
       method: "POST",
       body: formData,
     });
@@ -307,7 +307,7 @@ export function useFileUpload() {
 
 export function useUrlProcessing() {
     const processUrl = async (url: string, _userId: string) => {
-        const response = await fetch(`${API_BASE_URL}/ingest/process-url`, {
+        const response = await fetch(`${API_BASE_URL}/api/process-url`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ url })
@@ -333,7 +333,7 @@ export function useDocumentProcessing() {
     setError(null);
     try {
       // Trigger reprocessing via the API if needed
-      const response = await fetch(`${API_BASE_URL}/ingest/status/${documentId}`);
+      const response = await fetch(`${API_BASE_URL}/api/status/${documentId}`);
       if (response.ok) {
         return { success: true };
       } else {
@@ -352,7 +352,7 @@ export function useDocumentProcessing() {
     setIsProcessing(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/ingest/document/${documentId}`, {
+      const response = await fetch(`${API_BASE_URL}/api/document/${documentId}`, {
         method: "DELETE",
       });
       if (response.ok) {
@@ -374,7 +374,7 @@ export function useDocumentProcessing() {
     setIsProcessing(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/ingest/documents/batch-delete`, {
+      const response = await fetch(`${API_BASE_URL}/api/documents/batch-delete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ document_ids: documentIds }),
@@ -410,7 +410,7 @@ export function useDocument(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/ingest/status/${documentId}`);
+        const response = await fetch(`${API_BASE_URL}/api/status/${documentId}`);
         if (response.ok) {
           const data = await response.json();
           setDocument(data);
@@ -480,7 +480,7 @@ export function useDocumentChunks(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/ingest/document/${documentId}/chunks`);
+        const response = await fetch(`${API_BASE_URL}/api/document/${documentId}/chunks`);
         if (response.ok) {
           const data = await response.json();
           setChunks(data);

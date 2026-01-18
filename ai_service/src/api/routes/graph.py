@@ -10,6 +10,8 @@ import logging
 
 from ...knowledge_graph.neo4j_client import neo4j_client
 from ...knowledge_graph.models import EntityType
+from ...knowledge_graph.entity_extractor import entity_extractor
+from ...knowledge_graph.graph_builder import graph_builder
 
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,124 @@ class GraphData(BaseModel):
     nodes: List[GraphNode]
     links: List[GraphLink]
     stats: dict = {}
+
+
+class ChunkInput(BaseModel):
+    """Input chunk for entity extraction."""
+
+    id: str
+    content: str
+
+
+class ExtractEntitiesRequest(BaseModel):
+    """Request to extract entities from chunks."""
+
+    document_id: str
+    chunks: List[ChunkInput]
+
+
+class BuildGraphRequest(BaseModel):
+    """Request to build knowledge graph from existing document."""
+
+    document_id: str
+
+
+class EntityExtractionResponse(BaseModel):
+    """Response from entity extraction."""
+
+    entities: List[dict]
+    triples: List[dict]
+    entity_count: int
+
+
+class BuildGraphResponse(BaseModel):
+    """Response from graph building."""
+
+    success: bool
+    node_count: int
+    relationship_count: int
+    entity_count: int
+
+
+@router.post("/extract-entities", response_model=EntityExtractionResponse)
+async def extract_entities(request: ExtractEntitiesRequest):
+    """
+    Extract entities from provided text chunks.
+
+    Returns the extracted entities and relationships without storing them.
+    This allows for preview or external storage (e.g. in Convex).
+    """
+    try:
+        texts = [c.content for c in request.chunks]
+        entities, triples = await entity_extractor.extract_entities_batch(
+            texts, source_document_id=request.document_id
+        )
+
+        # Map entities to include chunk IDs
+        # Since extract_entities_batch returns entities with generated IDs,
+        # we need to ensure we map them back to chunks if possible.
+        # But extract_entities_batch creates entities with source_chunk_id set
+        # if we provided chunk IDs. Wait, we passed just texts.
+        # The batch method uses indices.
+
+        # Let's fix this mapping.
+        # Ideally we should pass chunk IDs to extractor, but it takes texts.
+        # However, the extractor assigns source_chunk_id based on index or generates one.
+        # In `entity_extractor.py`:
+        # chunk_id = f"{source_document_id}_chunk_{idx}" if source_document_id else str(idx)
+
+        # We need to map these back to OUR chunk IDs if they differ.
+        # But for now let's just return what we got.
+
+        entities_dicts = [e.model_dump() for e in entities]
+        triples_dicts = [t.model_dump() for t in triples]
+
+        # Patch source_chunk_ids to match input if needed?
+        # The request.chunks has actual IDs.
+        # The extractor generates IDs.
+        # We can map by index.
+        for i, chunk in enumerate(request.chunks):
+            generated_chunk_id = f"{request.document_id}_chunk_{i}"
+            # Find entities with this source_chunk_id and update it
+            for e in entities_dicts:
+                if e.get("source_chunk_id") == generated_chunk_id:
+                    e["source_chunk_id"] = chunk.id
+                    e["chunk_ids"] = [chunk.id]  # Add this for convenience
+
+            for t in triples_dicts:
+                if t.get("source_chunk_id") == generated_chunk_id:
+                    t["source_chunk_id"] = chunk.id
+
+        return EntityExtractionResponse(
+            entities=entities_dicts, triples=triples_dicts, entity_count=len(entities)
+        )
+    except Exception as e:
+        logger.exception(f"Entity extraction failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/build", response_model=BuildGraphResponse)
+async def build_graph(request: BuildGraphRequest):
+    """
+    Build knowledge graph for an existing document.
+
+    Expects the document and its chunks to already exist in Neo4j.
+    Performs entity extraction, linking, and similarity analysis.
+    """
+    try:
+        stats = await graph_builder.build_from_existing_document(document_id=request.document_id)
+
+        return BuildGraphResponse(
+            success=True,
+            node_count=stats.get("node_count", 0),
+            relationship_count=stats.get("relationship_count", 0),
+            entity_count=stats.get("entity_count", 0),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.exception(f"Graph building failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # Color mapping for entity types

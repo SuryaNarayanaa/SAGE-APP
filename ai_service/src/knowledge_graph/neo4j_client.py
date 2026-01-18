@@ -3,26 +3,21 @@ Neo4j client for knowledge graph operations.
 Handles connection, CRUD operations, and vector search.
 """
 
-import asyncio
-from typing import Optional, Any
-from contextlib import asynccontextmanager
 import logging
+from contextlib import asynccontextmanager
+from typing import Any, Optional
 
-from neo4j import AsyncGraphDatabase, AsyncDriver, AsyncSession
-from neo4j.exceptions import ServiceUnavailable, AuthError
+from neo4j import AsyncDriver, AsyncGraphDatabase
+from neo4j.exceptions import AuthError, ServiceUnavailable
 
 from ..config.settings import settings
 from .models import (
-    Entity,
-    Relationship,
     ContentChunk,
-    SourceDocument,
-    EntityType,
-    RelationType,
+    Entity,
     GraphQueryResult,
+    Relationship,
+    SourceDocument,
 )
-
-from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +175,7 @@ class Neo4jClient:
         if user_id and user_id != "anonymous":
             # Return documents for this user PLUS any public/anonymous documents
             query = """
-            MATCH (d:SourceDocument) 
+            MATCH (d:SourceDocument)
             WHERE d.user_id = $user_id OR d.user_id IS NULL OR d.user_id = 'anonymous'
             RETURN d ORDER BY d.created_at DESC LIMIT $limit
             """
@@ -514,6 +509,38 @@ class Neo4jClient:
         async with self.session() as session:
             await session.run(query, chunk_id=chunk_id, entity_id=entity_id)
 
+    async def link_entities_to_chunks_batch(self, links: list[tuple[str, str]]) -> None:
+        """
+        Create MENTIONS relationships between chunks and entities in batch.
+
+        This is significantly more efficient than calling link_entity_to_chunk
+        repeatedly, reducing N database round-trips to 1.
+
+        Args:
+            links: List of (entity_id, chunk_id) tuples
+
+        Example:
+            >>> await client.link_entities_to_chunks_batch([
+            ...     ("entity_1", "chunk_1"),
+            ...     ("entity_2", "chunk_1"),
+            ...     ("entity_3", "chunk_2"),
+            ... ])
+        """
+        if not links:
+            return
+
+        query = """
+        UNWIND $links AS link
+        MATCH (c:ContentChunk {id: link.chunk_id})
+        MATCH (e:Entity {id: link.entity_id})
+        MERGE (c)-[:MENTIONS]->(e)
+        """
+        links_data = [
+            {"entity_id": entity_id, "chunk_id": chunk_id} for entity_id, chunk_id in links
+        ]
+        async with self.session() as session:
+            await session.run(query, links=links_data)
+
     # ==================== Relationship Operations ====================
 
     async def create_relationship(self, relationship: Relationship) -> Relationship:
@@ -537,6 +564,64 @@ class Neo4jClient:
                 source_chunk_id=relationship.source_chunk_id,
             )
         return relationship
+
+    async def create_relationships_batch(
+        self, relationships: list[Relationship]
+    ) -> list[Relationship]:
+        """
+        Create multiple relationships between entities in batch.
+
+        This is significantly more efficient than calling create_relationship
+        repeatedly, reducing N database round-trips to a few grouped by type.
+
+        Args:
+            relationships: List of Relationship objects to create
+
+        Returns:
+            The same list of relationships
+
+        Example:
+            >>> await client.create_relationships_batch([
+            ...     Relationship(source_id="e1", target_id="e2", relation_type=RelationType.RELATED_TO),
+            ...     Relationship(source_id="e2", target_id="e3", relation_type=RelationType.PART_OF),
+            ... ])
+        """
+        if not relationships:
+            return relationships
+
+        # Group relationships by type for efficient batch processing
+        by_type: dict[str, list[Relationship]] = {}
+        for rel in relationships:
+            rel_type = rel.relation_type.value
+            if rel_type not in by_type:
+                by_type[rel_type] = []
+            by_type[rel_type].append(rel)
+
+        # Process each type in batch
+        async with self.session() as session:
+            for rel_type, rels in by_type.items():
+                query = f"""
+                UNWIND $rels AS rel
+                MATCH (source:Entity {{id: rel.source_id}})
+                MATCH (target:Entity {{id: rel.target_id}})
+                MERGE (source)-[r:{rel_type}]->(target)
+                SET r.description = rel.description,
+                    r.confidence = rel.confidence,
+                    r.source_chunk_id = rel.source_chunk_id
+                """
+                rels_data = [
+                    {
+                        "source_id": r.source_id,
+                        "target_id": r.target_id,
+                        "description": r.description,
+                        "confidence": r.confidence,
+                        "source_chunk_id": r.source_chunk_id,
+                    }
+                    for r in rels
+                ]
+                await session.run(query, rels=rels_data)
+
+        return relationships
 
     # ==================== Vector Search ====================
 
