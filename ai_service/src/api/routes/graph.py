@@ -226,6 +226,11 @@ async def get_entity_graph(
     Shows the entity and its related entities up to specified depth.
     """
     try:
+        # Validate depth parameter to prevent injection
+        if not isinstance(depth, int) or depth < 1 or depth > 4:
+            raise HTTPException(status_code=400, detail="Invalid depth parameter")
+
+        # Use parameterized query - depth is validated as int so safe to use in range
         query = f"""
         MATCH path = (start:Entity {{id: $entity_id}})-[*1..{depth}]-(related)
         WHERE related:Entity OR related:ContentChunk
@@ -347,21 +352,25 @@ async def search_graph(
     Useful for finding and visualizing specific entities.
     """
     try:
-        # Build query
-        type_filter = ""
-        if entity_types:
-            type_list = ", ".join(f"'{t}'" for t in entity_types)
-            type_filter = f"AND e.entity_type IN [{type_list}]"
-
-        search_query = f"""
+        # Build query with parameterized entity types
+        search_query = """
         CALL db.index.fulltext.queryNodes('entity_search', $search_term)
         YIELD node as e, score
-        WHERE score > 0.5 {type_filter}
+        WHERE score > 0.5
+        """
+
+        # Add entity type filter if provided - use parameterized query
+        query_params = {"search_term": query, "limit": max_nodes}
+        if entity_types:
+            search_query += " AND e.entity_type IN $entity_types"
+            query_params["entity_types"] = entity_types
+
+        search_query += """
         WITH e, score
         ORDER BY score DESC
         LIMIT $limit
         OPTIONAL MATCH (e)-[r]-(related:Entity)
-        RETURN e, score, collect(DISTINCT {{entity: related, rel: type(r)}}) as connections
+        RETURN e, score, collect(DISTINCT {entity: related, rel: type(r)}) as connections
         """
 
         nodes = []
@@ -369,7 +378,7 @@ async def search_graph(
         seen_nodes = set()
 
         async with neo4j_client.session() as session:
-            result = await session.run(search_query, search_term=query, limit=max_nodes)
+            result = await session.run(search_query, **query_params)
 
             async for record in result:
                 entity = record["e"]

@@ -98,6 +98,20 @@ class Settings(BaseSettings):
     api_port: int = Field(default=8000, description="API server port")
     api_debug: bool = Field(default=True, description="Enable debug mode")
     api_workers: int = Field(default=1, description="Number of API workers")
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://localhost:3000",
+        description="Comma-separated list of allowed CORS origins",
+    )
+
+    # Authentication Configuration
+    require_auth: bool = Field(
+        default=False,
+        description="Require API authentication for all endpoints (set True for production)",
+    )
+    auth_public_endpoints: list[str] = Field(
+        default_factory=lambda: ["/", "/health", "/docs", "/openapi.json", "/redoc"],
+        description="Endpoints that don't require authentication",
+    )
 
     # Processing Configuration
     max_file_size_mb: int = Field(default=100, description="Maximum file size in MB")

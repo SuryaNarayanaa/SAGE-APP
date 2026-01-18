@@ -19,7 +19,8 @@ import {
   Loader2,
   Zap,
   AlertCircle,
-  RefreshCw
+  RefreshCw,
+  Users,
 } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -39,6 +40,8 @@ import { useMutation, useQuery } from "convex/react"
 import { api } from "../../../../convex/_generated/api"
 import type { Id } from "../../../../convex/_generated/dataModel"
 import { ErrorBoundary } from "@/components/ui/error-boundary"
+import { TeamSettings } from "./TeamSettings"
+import { APIKeySettings } from "./APIKeySettings"
 
 interface SettingsProps {
   onLogout?: () => void
@@ -46,11 +49,27 @@ interface SettingsProps {
 
 export function Settings({ onLogout }: SettingsProps) {
   const [activeSection, setActiveSection] = React.useState("profile")
-  const { user, userId } = useAuth()
+  const { user } = useAuth()
+
+  // Get user's workspace for team settings
+  const convexId = React.useMemo(() => {
+    const id = user?.convexId;
+    if (typeof id === 'string' && id.length > 10 && !id.includes('user_')) {
+      return id as Id<"users">;
+    }
+    return undefined;
+  }, [user?.convexId]);
+
+  const workspace = useQuery(
+    api.workspaces.getCurrent,
+    convexId ? { userId: convexId } : "skip"
+  )
 
   const sections = [
     { id: "profile", label: "Profile", icon: User },
+    { id: "team", label: "Team", icon: Users },
     { id: "llm", label: "AI Models", icon: Zap },
+    { id: "apikeys", label: "API Keys", icon: Key },
     { id: "security", label: "Security", icon: Shield },
     { id: "integrations", label: "Integrations", icon: Globe },
     { id: "notifications", label: "Notifications", icon: Bell },
@@ -82,9 +101,21 @@ export function Settings({ onLogout }: SettingsProps) {
           <ProfileSection user={user} onLogout={onLogout} />
         )}
 
+        {activeSection === "team" && (
+          <ErrorBoundary>
+            <TeamSettings workspaceId={workspace?._id} />
+          </ErrorBoundary>
+        )}
+
         {activeSection === "llm" && (
           <ErrorBoundary>
             <LLMConfigSection user={user} />
+          </ErrorBoundary>
+        )}
+
+        {activeSection === "apikeys" && (
+          <ErrorBoundary>
+            <APIKeySettings />
           </ErrorBoundary>
         )}
 

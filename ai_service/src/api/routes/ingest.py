@@ -3,20 +3,21 @@ Ingestion API routes for document processing.
 Handles file upload, processing triggers, and status queries.
 """
 
-from typing import Optional
-from fastapi import APIRouter, HTTPException, UploadFile, File, BackgroundTasks
-from pydantic import BaseModel, Field
 import logging
-import uuid
-import tempfile
 import os
-import httpx
+import tempfile
+import uuid
+from typing import Optional
 
+import httpx
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from ...config.settings import settings
 from ...ingestion.orchestrator import orchestrator
 from ...knowledge_graph.graph_builder import graph_builder
 from ...knowledge_graph.neo4j_client import neo4j_client
 from ...services.convex_client import convex_client
-
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ingest", tags=["ingestion"])
@@ -81,6 +82,15 @@ async def process_document(request: ProcessRequest, background_tasks: Background
             async with httpx.AsyncClient() as client:
                 response = await client.get(request.file_url)
                 response.raise_for_status()
+
+                # Check file size before saving
+                file_size = len(response.content)
+                max_size = settings.max_file_size_mb * 1024 * 1024  # Convert MB to bytes
+                if file_size > max_size:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File too large. Maximum size: {settings.max_file_size_mb}MB, got: {file_size / (1024 * 1024):.2f}MB",
+                    )
 
                 # Determine file extension
                 ext = os.path.splitext(request.filename)[1] or f".{request.file_type}"
@@ -187,7 +197,7 @@ async def process_url(request: ProcessURLRequest):
         return ProcessResponse(
             success=True,
             document_id=document_id,
-            message=f"URL processed successfully",
+            message="URL processed successfully",
             chunk_count=document.chunk_count,
             entity_count=document.entity_count,
         )
@@ -212,6 +222,18 @@ async def process_file(
     document_id = document_id or str(uuid.uuid4())
 
     try:
+        # Check file size before reading
+        file.file.seek(0, 2)  # Seek to end
+        file_size = file.file.tell()
+        file.file.seek(0)  # Seek back to start
+
+        max_size = settings.max_file_size_mb * 1024 * 1024  # Convert MB to bytes
+        if file_size > max_size:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large. Maximum size: {settings.max_file_size_mb}MB, got: {file_size / (1024 * 1024):.2f}MB",
+            )
+
         # Save to temp file
         with tempfile.NamedTemporaryFile(
             delete=False, suffix=os.path.splitext(file.filename or "")[1]

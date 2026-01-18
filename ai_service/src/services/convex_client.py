@@ -145,7 +145,10 @@ class ConvexClient:
                 if output_dir:
                     output_path = output_dir / filename
                 else:
-                    output_path = Path(tempfile.mktemp(suffix=f"_{filename}"))
+                    # Use NamedTemporaryFile for security (replaces deprecated mktemp)
+                    tmp = tempfile.NamedTemporaryFile(suffix=f"_{filename}", delete=False)
+                    output_path = Path(tmp.name)
+                    tmp.close()
 
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 output_path.write_bytes(response.content)
@@ -301,119 +304,108 @@ class ConvexClient:
             return result is not None
 
         except Exception as e:
-            logger.error(f"Failed to save chunks: {e}")
+            logger.error(f"Failed to call webhook: {e}")
             return False
 
-    async def save_entities(self, document_id: str, entities: list[dict]) -> bool:
+    async def verify_api_key(self, api_key: str, key_prefix: str) -> Optional[dict]:
         """
-        Save extracted entities to Convex.
+        Verify an API key and return user context.
+
+        Calls Convex to look up and validate the API key.
 
         Args:
-            document_id: Convex document ID
-            entities: List of entities
+            api_key: The full API key provided by the client
+            key_prefix: First 8 characters of the key (for indexed lookup)
 
         Returns:
-            True if successful
-        """
-        result = await self.call_mutation(
-            "entities:saveEntities", {"documentId": document_id, "entities": entities}
-        )
-        return result is not None
-
-    async def update_job_progress(
-        self, document_id: str, step: str, progress: float, message: Optional[str] = None
-    ) -> bool:
-        """
-        Update job progress in Convex for real-time UI updates.
-
-        Args:
-            document_id: Convex document ID
-            step: Current processing step
-            progress: Progress percentage (0-100)
-            message: Optional status message
-
-        Returns:
-            True if successful
-        """
-        args = {"documentId": document_id, "step": step, "progress": progress}
-        if message:
-            args["message"] = message
-
-        result = await self.call_mutation("jobs:updateProgress", args)
-        return result is not None
-
-    async def save_query_result(
-        self,
-        query_id: str,
-        answer: str,
-        status: str = "completed",
-        metadata: Optional[dict] = None,
-    ) -> bool:
-        """
-        Save query result back to Convex.
-
-        Args:
-            query_id: Convex query ID
-            answer: Generated answer
-            status: Query status
-            metadata: Additional metadata (retrieval method, etc.)
-
-        Returns:
-            True if successful
-        """
-        import time
-
-        args = {
-            "queryId": query_id,
-            "answer": answer,
-            "status": status,
-        }
-        if metadata:
-            args["metadata"] = metadata
-
-        result = await self.call_mutation("queries:updateQuery", args)
-        return result is not None
-
-    async def save_citations(self, query_id: str, citations: list[dict]) -> bool:
-        """
-        Save query citations back to Convex.
-
-        Args:
-            query_id: Convex query ID
-            citations: List of citations to save
-
-        Returns:
-            True if successful
-        """
-        formatted_citations = []
-        for citation in citations:
-            formatted = {
-                "queryId": query_id,
-                "sourceType": citation.get("source_type", "unknown"),
-                "sourceFile": citation.get("source_file", "unknown"),
-                "snippet": citation.get("snippet", ""),
-                "relevanceScore": citation.get("score", 0.0),
+            Dictionary with user context if valid:
+            {
+                "key_id": str,
+                "user_id": str,
+                "workspace_id": str,
+                "scopes": list[str],
+                "is_active": bool
             }
-            if citation.get("document_id"):
-                formatted["documentId"] = citation["document_id"]
-            if citation.get("chunk_id"):
-                formatted["chunkId"] = citation["chunk_id"]
-            if citation.get("page_number") is not None:
-                formatted["pageNumber"] = citation["page_number"]
-            if citation.get("timestamp_start") is not None:
-                formatted["timestampStart"] = citation["timestamp_start"]
-            if citation.get("timestamp_end") is not None:
-                formatted["timestampEnd"] = citation["timestamp_end"]
-            if citation.get("url"):
-                formatted["url"] = citation["url"]
+            None if invalid or expired
 
-            formatted_citations.append(formatted)
+        Example:
+            >>> context = await client.verify_api_key("sage_abc123...", "abc123xy")
+            >>> if context:
+            ...     print(f"User: {context['user_id']}")
+        """
+        from ..auth.api_keys import hash_api_key
 
-        result = await self.call_mutation(
-            "citations:createCitations", {"citations": formatted_citations}
-        )
-        return result is not None
+        try:
+            # Hash the key for verification
+            key_hash = hash_api_key(api_key)
+
+            # Call Convex query to verify key
+            response = await self.client.post(
+                "/api/query",
+                json={
+                    "path": "apiKeys:verifyKey",
+                    "args": {"keyPrefix": key_prefix, "keyHash": key_hash},
+                },
+            )
+            response.raise_for_status()
+            result = response.json()
+
+            return result.get("value")
+
+        except Exception as e:
+            logger.error(f"API key verification failed: {e}")
+            return None
+
+    async def get_user_workspace_role(self, user_id: str, workspace_id: str) -> Optional[str]:
+        """
+        Get a user's role in a workspace.
+
+        Args:
+            user_id: User ID
+            workspace_id: Workspace ID
+
+        Returns:
+            User's role ("viewer", "member", "admin", "owner") or None if not a member
+        """
+        try:
+            response = await self.client.post(
+                "/api/query",
+                json={
+                    "path": "workspaces:getUserRole",
+                    "args": {"userId": user_id, "workspaceId": workspace_id},
+                },
+            )
+            response.raise_for_status()
+            result = response.json()
+            return result.get("value")
+
+        except Exception as e:
+            logger.error(f"Failed to get workspace role: {e}")
+            return None
+
+    async def get_document(self, document_id: str) -> Optional[dict]:
+        """
+        Get document metadata from Convex.
+
+        Args:
+            document_id: Document ID
+
+        Returns:
+            Document data including workspace_id
+        """
+        try:
+            response = await self.client.post(
+                "/api/query",
+                json={"path": "documents:get", "args": {"documentId": document_id}},
+            )
+            response.raise_for_status()
+            result = response.json()
+            return result.get("value")
+
+        except Exception as e:
+            logger.error(f"Failed to get document: {e}")
+            return None
 
 
-# Singleton instance
+# Global Convex client instance
 convex_client = ConvexClient()

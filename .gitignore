@@ -9,6 +9,11 @@ wheels/
 # Virtual environments
 .venv
 
+# Environment variables (IMPORTANT: Never commit these!)
+.env
 .env.local
-node_modules
+.env.*.local
 ai_service/.env
+
+# Node modules
+node_modules

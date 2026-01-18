@@ -217,9 +217,9 @@ app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 # responses from other middlewares (like rate limiting)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins.split(",") if settings.cors_origins else [],
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 

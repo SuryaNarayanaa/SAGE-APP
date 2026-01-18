@@ -9,6 +9,7 @@ import { DocumentDetail } from "@/components/KnowledgeBase/DocumentDetail"
 import { GlobalSearch } from "@/components/Search"
 import { Settings } from "@/components/Settings"
 import { AuthPage } from "@/components/Auth"
+import { AcceptInvitation } from "@/components/Settings/AcceptInvitation"
 import { useAuth } from "@/providers/AuthProvider"
 import { useUserDocuments, useWorkspaceStats } from "@/hooks/useAPI"
 
@@ -117,11 +118,16 @@ export function App() {
 
   if (!isAuthenticated) {
     return (
-      <AuthPage 
-        mode="login"
-        onSwitch={() => {}} 
-        onSuccess={handleLogin}
-      />
+      <Routes>
+        <Route path="/accept-invite" element={<AcceptInvitation />} />
+        <Route path="*" element={
+          <AuthPage 
+            mode="login"
+            onSwitch={() => {}} 
+            onSuccess={handleLogin}
+          />
+        } />
+      </Routes>
     )
   }
 
@@ -153,6 +159,7 @@ export function App() {
         <Route path="/insights" element={<Insights />} />
         <Route path="/search" element={<GlobalSearch />} />
         <Route path="/settings" element={<Settings onLogout={handleLogout} />} />
+        <Route path="/accept-invite" element={<AcceptInvitation />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </MainLayout>

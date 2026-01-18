@@ -5,6 +5,38 @@ import type { Id } from "./_generated/dataModel";
 
 const http = httpRouter();
 
+// Webhook secret for signature verification
+// IMPORTANT: Set WEBHOOK_SECRET environment variable in production
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "dev-webhook-secret-change-in-production";
+
+/**
+ * Verify webhook signature using HMAC-SHA256
+ */
+function verifyWebhookSignature(payload: string, signature: string | null): boolean {
+  if (!signature) {
+    console.warn("No webhook signature provided");
+    return false;
+  }
+
+  try {
+    // Create HMAC signature
+    const crypto = require("crypto");
+    const expectedSignature = crypto
+      .createHmac("sha256", WEBHOOK_SECRET)
+      .update(payload)
+      .digest("hex");
+
+    // Timing-safe comparison to prevent timing attacks
+    return crypto.timingSafeEqual(
+      Buffer.from(signature),
+      Buffer.from(expectedSignature)
+    );
+  } catch (error) {
+    console.error("Signature verification error:", error);
+    return false;
+  }
+}
+
 /**
  * Webhook endpoint for Python AI service to report processing results
  */
@@ -13,7 +45,26 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     try {
-      const data = await request.json();
+      // Get signature from header
+      const signature = request.headers.get("X-Webhook-Signature");
+      const payload = await request.text();
+
+      // Verify signature
+      if (!verifyWebhookSignature(payload, signature)) {
+        console.error("Invalid webhook signature");
+        return new Response(
+          JSON.stringify({ error: "Invalid signature" }),
+          {
+            status: 401,
+            headers: {
+              "Content-Type": "application/json",
+            },
+          }
+        );
+      }
+
+      // Parse verified payload
+      const data = JSON.parse(payload);
       const { documentId, chunks, entities, status, error } = data;
 
       // Update document status
@@ -69,7 +120,26 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     try {
-      const data = await request.json();
+      // Get signature from header
+      const signature = request.headers.get("X-Webhook-Signature");
+      const payload = await request.text();
+
+      // Verify signature
+      if (!verifyWebhookSignature(payload, signature)) {
+        console.error("Invalid webhook signature");
+        return new Response(
+          JSON.stringify({ error: "Invalid signature" }),
+          {
+            status: 401,
+            headers: {
+              "Content-Type": "application/json",
+            },
+          }
+        );
+      }
+
+      // Parse verified payload
+      const data = JSON.parse(payload);
       const { jobId, status, progress, error, result } = data;
 
       await ctx.runMutation(internal.internal.updateJobStatus, {

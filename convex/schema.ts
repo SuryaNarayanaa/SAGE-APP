@@ -335,6 +335,34 @@ export default defineSchema({
   // SHARED & COLLABORATION
   // ============================================================================
 
+  // Invitations table - workspace team invitations
+  invitations: defineTable({
+    workspaceId: v.id("workspaces"),
+    inviterUserId: v.id("users"),
+    email: v.string(), // Email of the person being invited
+    role: v.union(
+      v.literal("viewer"),
+      v.literal("member"),
+      v.literal("admin")
+    ),
+    token: v.string(), // Unique invitation token
+    status: v.union(
+      v.literal("pending"),
+      v.literal("accepted"),
+      v.literal("declined"),
+      v.literal("expired")
+    ),
+    expiresAt: v.number(),
+    createdAt: v.number(),
+    acceptedAt: v.optional(v.number()),
+    declinedAt: v.optional(v.number()),
+  })
+    .index("by_workspace", ["workspaceId"])
+    .index("by_email", ["email"])
+    .index("by_token", ["token"])
+    .index("by_status", ["status"])
+    .index("by_email_and_workspace", ["email", "workspaceId"]),
+
   // Shares table - sharing documents/queries with others
   shares: defineTable({
     resourceType: v.string(), // "document", "query", "workspace"
