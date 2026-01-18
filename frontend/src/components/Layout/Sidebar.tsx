@@ -9,7 +9,9 @@ import {
   User,
   Zap,
   Layers,
-  Box
+  Box,
+  PlayCircle,
+  MessageCircle
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -50,7 +52,9 @@ export function Sidebar({
 
   const secondaryItems = [
     { id: "settings", label: "System Config", icon: Settings, path: "/settings" },
-    { id: "help", label: "Documentation", icon: HelpCircle, path: "/help" },
+    { id: "help", label: "Help Center", icon: HelpCircle, path: "/help" },
+    { id: "tutorials", label: "Tutorials", icon: PlayCircle, path: "/tutorials" },
+    { id: "support", label: "Support", icon: MessageCircle, path: "/support" },
   ]
 
   const isActive = (path: string) => {

@@ -12,8 +12,6 @@ import {
   Copy,
   Trash2,
   MoreHorizontal,
-  Eye,
-  EyeOff,
   Check,
   AlertCircle,
   Loader2,

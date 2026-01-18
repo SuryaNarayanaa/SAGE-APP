@@ -10,6 +10,10 @@ import { GlobalSearch } from "@/components/Search"
 import { Settings } from "@/components/Settings"
 import { AuthPage } from "@/components/Auth"
 import { AcceptInvitation } from "@/components/Settings/AcceptInvitation"
+import { LandingPage } from "@/components/Marketing/LandingPage"
+import { HelpCenter } from "@/components/Support/HelpCenter"
+import { VideoTutorials } from "@/components/Support/VideoTutorials"
+import { CustomerSupport } from "@/components/Support/CustomerSupport"
 import { useAuth } from "@/providers/AuthProvider"
 import { useUserDocuments, useWorkspaceStats } from "@/hooks/useAPI"
 
@@ -119,14 +123,16 @@ export function App() {
   if (!isAuthenticated) {
     return (
       <Routes>
+        <Route path="/" element={<LandingPage />} />
         <Route path="/accept-invite" element={<AcceptInvitation />} />
-        <Route path="*" element={
+        <Route path="/auth" element={
           <AuthPage 
             mode="login"
             onSwitch={() => {}} 
             onSuccess={handleLogin}
           />
         } />
+        <Route path="*" element={<Navigate to="/auth" replace />} />
       </Routes>
     )
   }
@@ -159,6 +165,9 @@ export function App() {
         <Route path="/insights" element={<Insights />} />
         <Route path="/search" element={<GlobalSearch />} />
         <Route path="/settings" element={<Settings onLogout={handleLogout} />} />
+        <Route path="/help" element={<HelpCenter />} />
+        <Route path="/tutorials" element={<VideoTutorials />} />
+        <Route path="/support" element={<CustomerSupport />} />
         <Route path="/accept-invite" element={<AcceptInvitation />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

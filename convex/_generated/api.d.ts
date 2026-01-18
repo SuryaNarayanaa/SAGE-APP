@@ -14,6 +14,7 @@ import type * as admin from "../admin.js";
 import type * as advanced from "../advanced.js";
 import type * as agent from "../agent.js";
 import type * as analytics from "../analytics.js";
+import type * as apiKeys from "../apiKeys.js";
 import type * as chunks from "../chunks.js";
 import type * as citations from "../citations.js";
 import type * as documents from "../documents.js";
@@ -21,6 +22,7 @@ import type * as entities from "../entities.js";
 import type * as helpers from "../helpers.js";
 import type * as http from "../http.js";
 import type * as internal_ from "../internal.js";
+import type * as invitations from "../invitations.js";
 import type * as jobs from "../jobs.js";
 import type * as queries from "../queries.js";
 import type * as rateLimits from "../rateLimits.js";
@@ -28,6 +30,7 @@ import type * as search from "../search.js";
 import type * as storage from "../storage.js";
 import type * as users from "../users.js";
 import type * as workflows from "../workflows.js";
+import type * as workspaces from "../workspaces.js";
 
 import type {
   ApiFromModules,
@@ -42,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   advanced: typeof advanced;
   agent: typeof agent;
   analytics: typeof analytics;
+  apiKeys: typeof apiKeys;
   chunks: typeof chunks;
   citations: typeof citations;
   documents: typeof documents;
@@ -49,6 +53,7 @@ declare const fullApi: ApiFromModules<{
   helpers: typeof helpers;
   http: typeof http;
   internal: typeof internal_;
+  invitations: typeof invitations;
   jobs: typeof jobs;
   queries: typeof queries;
   rateLimits: typeof rateLimits;
@@ -56,6 +61,7 @@ declare const fullApi: ApiFromModules<{
   storage: typeof storage;
   users: typeof users;
   workflows: typeof workflows;
+  workspaces: typeof workspaces;
 }>;
 
 /**

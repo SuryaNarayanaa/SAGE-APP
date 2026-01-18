@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  ai-service:
+    build: 
+      context: ./ai_service
+      dockerfile: Dockerfile
+    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --workers 4
+    environment:
+      - ENVIRONMENT=production
+      - NEO4J_URI=bolt://neo4j:7687
+      - CONVEX_URL=${CONVEX_URL}
+    restart: always
+    deploy:
+      replicas: 3
+    depends_on:
+      - neo4j
+
+  neo4j:
+    image: neo4j:5.15
+    environment:
+      - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD}
+      - NEO4J_dbms_memory_heap_initial__size=1G
+      - NEO4J_dbms_memory_heap_max__size=4G
+    volumes:
+      - neo4j_data_prod:/data
+
+volumes:
+  neo4j_data_prod:

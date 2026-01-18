@@ -291,13 +291,11 @@
 
 **Estimated Time**: 10 hours
 
-#### 4. Team Collaboration
-**Requirements**:
-- Team member management
-- Role assignment
-- Activity feed
-- Shared workspaces
-
+#### 4. Single Sign-On (SSO) Integration
+**Options**:
+- OAuth2 (Google, Microsoft)
+- SAML 2.0
+- JWT token handling
 **Estimated Time**: 24 hours
 
 #### 5. User Invitation System

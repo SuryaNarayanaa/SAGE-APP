@@ -7,7 +7,6 @@
 
 import { v } from "convex/values";
 import { mutation, query, internalMutation } from "./_generated/server";
-import { Id } from "./_generated/dataModel";
 
 /**
  * Generate a cryptographically secure invitation token
