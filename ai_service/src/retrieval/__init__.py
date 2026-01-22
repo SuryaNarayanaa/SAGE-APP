@@ -3,34 +3,34 @@ SAGE Retrieval Module.
 Vector search, graph traversal, web search, and hybrid retrieval.
 """
 
-from .vector_search import (
-    VectorSearchResult,
-    VectorSearchRetriever,
-    vector_retriever,
-)
 from .graph_search import (
     GraphSearchResult,
     GraphSearchRetriever,
     graph_retriever,
 )
-from .web_search import (
-    WebSearchResponse,
-    WebSearchRetriever,
-    web_retriever,
-)
 from .hybrid_retriever import (
+    HybridRetriever,
+    HybridSearchResult,
     RetrievalSource,
     RetrievedContext,
-    HybridSearchResult,
-    HybridRetriever,
     hybrid_retriever,
 )
 from .query_enhancement import (
     ExpandedQuery,
-    QueryIntent,
-    QueryExpander,
     QueryAnalyzer,
+    QueryExpander,
+    QueryIntent,
     QueryProcessor,
+)
+from .vector_search import (
+    VectorSearchResult,
+    VectorSearchRetriever,
+    vector_retriever,
+)
+from .web_search import (
+    WebSearchResponse,
+    WebSearchRetriever,
+    web_retriever,
 )
 
 __all__ = [

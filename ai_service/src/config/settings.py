@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     # Convex Backend Configuration
     convex_url: str = Field(default="http://localhost:3210", description="Convex backend URL")
     convex_deploy_key: str = Field(default="", description="Convex deployment key")
+    webhook_secret: str = Field(
+        default="dev-webhook-secret-change-in-production",
+        description="Secret for signing webhook requests to Convex",
+    )
 
     # File Storage Paths
     upload_dir: Path = Field(

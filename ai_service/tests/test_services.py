@@ -2,8 +2,10 @@
 Unit tests for services modules.
 """
 
-import pytest
 from unittest.mock import AsyncMock, patch
+
+import pytest
+
 from src.services.job_manager import JobManager, JobStatus, JobStep
 
 

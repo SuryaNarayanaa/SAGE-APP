@@ -3,8 +3,8 @@ API key generation and verification utilities.
 Provides secure key generation with SHA256 hashing.
 """
 
-import secrets
 import hashlib
+import secrets
 from typing import Optional
 
 

@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { CreateDocumentModal } from "./CreateDocumentModal"
+import { ProcessingProgress } from "./ProcessingProgress"
 import { EmptyState, ErrorState, TableSkeleton } from "@/components/ui/states"
 import { useDocumentProcessing } from "@/hooks/useAPI"
 
@@ -274,12 +275,22 @@ export function KnowledgeBase({
                         </div>
                       </td>
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          {getStatusIcon(doc.status)}
-                          <span className={cn(
-                            "text-xs font-medium",
-                            doc.status === "completed" ? "text-foreground" : "text-muted-foreground"
-                          )}>{doc.status}</span>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-2">
+                            {getStatusIcon(doc.status)}
+                            <span className={cn(
+                              "text-xs font-medium",
+                              doc.status === "completed" ? "text-foreground" : "text-muted-foreground"
+                            )}>{doc.status}</span>
+                          </div>
+                          {/* Show progress bar for processing documents */}
+                          {doc.status === "processing" && (
+                            <ProcessingProgress 
+                              documentId={doc._id} 
+                              compact 
+                              className="mt-1"
+                            />
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-4 hidden md:table-cell">

@@ -1,22 +1,36 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { authTables } from "@convex-dev/auth/server";
 
 export default defineSchema({
   // ============================================================================
-  // USER MANAGEMENT & AUTHENTICATION
+  // CONVEX AUTH TABLES
+  // ============================================================================
+  ...authTables,
+
+  // ============================================================================
+  // USER MANAGEMENT & AUTHENTICATION (Extended user fields)
   // ============================================================================
 
-  // Users table - stores user account information
+  // Extended users table - adds SAGE-specific fields to auth users
+  // The authTables already provides: users, accounts, sessions, verificationTokens
+  // We extend users with additional fields using the same table
   users: defineTable({
-    email: v.string(),
-    name: v.string(),
+    // Fields managed by Convex Auth
+    email: v.optional(v.string()),
+    name: v.optional(v.string()),
+    image: v.optional(v.string()),
+    emailVerificationTime: v.optional(v.number()),
+    phone: v.optional(v.string()),
+    phoneVerificationTime: v.optional(v.number()),
+    isAnonymous: v.optional(v.boolean()),
+    // SAGE-specific fields
     avatarUrl: v.optional(v.string()),
-    clerkUserId: v.optional(v.string()), // For Clerk authentication
-    role: v.union(v.literal("user"), v.literal("admin"), v.literal("owner")),
+    role: v.optional(v.union(v.literal("user"), v.literal("admin"), v.literal("owner"))),
     workspaceId: v.optional(v.id("workspaces")),
-    createdAt: v.number(),
+    createdAt: v.optional(v.number()),
     lastLoginAt: v.optional(v.number()),
-    isActive: v.boolean(),
+    isActive: v.optional(v.boolean()),
     metadata: v.optional(
       v.object({
         bio: v.optional(v.string()),
@@ -25,8 +39,7 @@ export default defineSchema({
       })
     ),
   })
-    .index("by_email", ["email"])
-    .index("by_clerk_user_id", ["clerkUserId"])
+    .index("email", ["email"])
     .index("by_workspace", ["workspaceId"])
     .index("by_role", ["role"]),
 

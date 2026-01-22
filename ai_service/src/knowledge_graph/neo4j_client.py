@@ -789,6 +789,271 @@ class Neo4jClient:
                 results.append((chunk, score))
             return results
 
+    # ==================== Entity Relationship Queries ====================
+
+    async def get_entity_relationships(
+        self,
+        document_id: str | None = None,
+        entity_ids: list[str] | None = None,
+        relation_types: list[str] | None = None,
+        limit: int = 100,
+    ) -> list[dict]:
+        """
+        Get entity-to-entity relationships for visualization.
+
+        Queries relationships between Entity nodes, optionally filtered by
+        document, entity IDs, or relationship types.
+
+        Args:
+            document_id: Filter to entities from a specific document.
+            entity_ids: Filter to specific entity IDs.
+            relation_types: Filter to specific relationship types.
+            limit: Maximum number of relationships to return.
+
+        Returns:
+            List of relationship dictionaries with source, target, and type info.
+
+        Example:
+            >>> relationships = await client.get_entity_relationships(
+            ...     document_id="doc_123",
+            ...     limit=50
+            ... )
+            >>> for rel in relationships:
+            ...     print(f"{rel['source_name']} --{rel['type']}--> {rel['target_name']}")
+        """
+        # Build dynamic query based on filters
+        where_clauses = []
+        params: dict = {"limit": limit}
+
+        if document_id:
+            where_clauses.append("e1.source_document_id = $document_id")
+            params["document_id"] = document_id
+
+        if entity_ids:
+            where_clauses.append("(e1.id IN $entity_ids OR e2.id IN $entity_ids)")
+            params["entity_ids"] = entity_ids
+
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+        # Query all entity-to-entity relationships (excluding MENTIONS which is chunk->entity)
+        query = f"""
+        MATCH (e1:Entity)-[r]->(e2:Entity)
+        {where_clause}
+        RETURN e1.id as source_id, e1.name as source_name, e1.entity_type as source_type,
+               type(r) as relation_type, r.description as description, r.confidence as confidence,
+               e2.id as target_id, e2.name as target_name, e2.entity_type as target_type
+        LIMIT $limit
+        """
+
+        async with self.session() as session:
+            result = await session.run(query, **params)
+            relationships = []
+
+            async for record in result:
+                rel_type = record["relation_type"]
+                # Filter by relation_types if specified
+                if relation_types and rel_type not in relation_types:
+                    continue
+
+                relationships.append(
+                    {
+                        "source_id": record["source_id"],
+                        "source_name": record["source_name"],
+                        "source_type": record["source_type"],
+                        "relation_type": rel_type,
+                        "description": record["description"],
+                        "confidence": record["confidence"] or 1.0,
+                        "target_id": record["target_id"],
+                        "target_name": record["target_name"],
+                        "target_type": record["target_type"],
+                    }
+                )
+
+            return relationships
+
+    async def get_document_graph(
+        self,
+        document_id: str,
+        include_chunks: bool = False,
+        max_entities: int = 100,
+    ) -> dict:
+        """
+        Get complete graph data for a document for visualization.
+
+        Returns all entities, their relationships, and optionally chunks
+        in a format suitable for graph visualization libraries.
+
+        Args:
+            document_id: Document ID to get graph for.
+            include_chunks: Whether to include chunk nodes.
+            max_entities: Maximum number of entity nodes.
+
+        Returns:
+            Dictionary with 'nodes' and 'edges' lists for visualization.
+
+        Example:
+            >>> graph = await client.get_document_graph("doc_123")
+            >>> print(f"Nodes: {len(graph['nodes'])}, Edges: {len(graph['edges'])}")
+        """
+        nodes = []
+        edges = []
+        seen_node_ids: set[str] = set()
+
+        async with self.session() as session:
+            # Get document
+            doc_query = """
+            MATCH (d:SourceDocument {id: $document_id})
+            RETURN d
+            """
+            doc_result = await session.run(doc_query, document_id=document_id)
+            doc_record = await doc_result.single()
+            if doc_record:
+                doc = doc_record["d"]
+                nodes.append(
+                    {
+                        "id": doc["id"],
+                        "label": doc.get("filename", doc["id"]),
+                        "type": "document",
+                        "color": "#3B82F6",  # Blue
+                        "size": 24,
+                    }
+                )
+                seen_node_ids.add(doc["id"])
+
+            # Get entities for this document
+            entity_query = """
+            MATCH (d:SourceDocument {id: $document_id})-[:HAS_CHUNK]->
+                  (c:ContentChunk)-[:MENTIONS]->(e:Entity)
+            RETURN DISTINCT e
+            LIMIT $max_entities
+            """
+            entity_result = await session.run(
+                entity_query, document_id=document_id, max_entities=max_entities
+            )
+
+            entity_colors = {
+                "PERSON": "#EF4444",  # Red
+                "ORGANIZATION": "#10B981",  # Green
+                "LOCATION": "#F59E0B",  # Yellow
+                "DATE": "#8B5CF6",  # Purple
+                "EVENT": "#EC4899",  # Pink
+                "CONCEPT": "#06B6D4",  # Cyan
+                "PRODUCT": "#F97316",  # Orange
+                "TECHNOLOGY": "#6366F1",  # Indigo
+                "OTHER": "#6B7280",  # Gray
+            }
+
+            async for record in entity_result:
+                entity = record["e"]
+                entity_id = entity["id"]
+                if entity_id not in seen_node_ids:
+                    entity_type = entity.get("entity_type", "OTHER")
+                    nodes.append(
+                        {
+                            "id": entity_id,
+                            "label": entity["name"],
+                            "type": "entity",
+                            "entityType": entity_type,
+                            "color": entity_colors.get(entity_type, "#6B7280"),
+                            "size": 16,
+                            "description": entity.get("description"),
+                        }
+                    )
+                    seen_node_ids.add(entity_id)
+
+            # Get entity-to-entity relationships
+            rel_query = """
+            MATCH (d:SourceDocument {id: $document_id})-[:HAS_CHUNK]->
+                  (c:ContentChunk)-[:MENTIONS]->(e1:Entity)
+            MATCH (e1)-[r]->(e2:Entity)
+            WHERE type(r) <> 'MENTIONS'
+            RETURN DISTINCT e1.id as source, type(r) as rel_type,
+                   r.description as description, r.confidence as confidence,
+                   e2.id as target
+            """
+            rel_result = await session.run(rel_query, document_id=document_id)
+            seen_edges: set[tuple] = set()
+
+            async for record in rel_result:
+                edge_key = (record["source"], record["rel_type"], record["target"])
+                if edge_key not in seen_edges:
+                    edges.append(
+                        {
+                            "source": record["source"],
+                            "target": record["target"],
+                            "type": record["rel_type"],
+                            "label": record["description"] or record["rel_type"],
+                            "confidence": record["confidence"] or 1.0,
+                        }
+                    )
+                    seen_edges.add(edge_key)
+
+            # Optionally include chunks
+            if include_chunks:
+                chunk_query = """
+                MATCH (d:SourceDocument {id: $document_id})-[:HAS_CHUNK]->(c:ContentChunk)
+                RETURN c
+                ORDER BY c.chunk_index
+                """
+                chunk_result = await session.run(chunk_query, document_id=document_id)
+
+                async for record in chunk_result:
+                    chunk = record["c"]
+                    chunk_id = chunk["id"]
+                    if chunk_id not in seen_node_ids:
+                        nodes.append(
+                            {
+                                "id": chunk_id,
+                                "label": f"Chunk {chunk.get('chunk_index', '?')}",
+                                "type": "chunk",
+                                "color": "#9CA3AF",  # Gray
+                                "size": 8,
+                                "content": chunk.get("content", "")[:100] + "...",
+                            }
+                        )
+                        seen_node_ids.add(chunk_id)
+
+                        # Add edge from document to chunk
+                        edges.append(
+                            {
+                                "source": document_id,
+                                "target": chunk_id,
+                                "type": "HAS_CHUNK",
+                                "label": "has chunk",
+                            }
+                        )
+
+                # Add chunk->entity MENTIONS edges
+                mentions_query = """
+                MATCH (d:SourceDocument {id: $document_id})-[:HAS_CHUNK]->
+                      (c:ContentChunk)-[:MENTIONS]->(e:Entity)
+                RETURN c.id as chunk_id, e.id as entity_id
+                """
+                mentions_result = await session.run(mentions_query, document_id=document_id)
+
+                async for record in mentions_result:
+                    edges.append(
+                        {
+                            "source": record["chunk_id"],
+                            "target": record["entity_id"],
+                            "type": "MENTIONS",
+                            "label": "mentions",
+                        }
+                    )
+
+        return {
+            "nodes": nodes,
+            "edges": edges,
+            "stats": {
+                "node_count": len(nodes),
+                "edge_count": len(edges),
+                "entity_count": sum(1 for n in nodes if n["type"] == "entity"),
+                "relationship_count": sum(
+                    1 for e in edges if e["type"] not in ["HAS_CHUNK", "MENTIONS"]
+                ),
+            },
+        }
+
     # ==================== Maintenance Operations ====================
 
     async def cleanup_orphaned_data(self) -> dict[str, int]:

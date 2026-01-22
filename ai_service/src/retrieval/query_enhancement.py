@@ -4,15 +4,12 @@ Improves retrieval quality through query processing.
 """
 
 import asyncio
-from typing import Optional
-from dataclasses import dataclass
+import json
 import logging
 import re
-import json
+from dataclasses import dataclass
 
 from ..generation.llm_client import LLMClient, llm_client
-from ..processing.embeddings import EmbeddingGenerator, embedding_generator
-
 
 logger = logging.getLogger(__name__)
 

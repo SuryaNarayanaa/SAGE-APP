@@ -2,10 +2,10 @@
 Unit tests for rate limiting middleware.
 """
 
-import pytest
 import asyncio
-import time
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 
 class TestTokenBucket:
@@ -55,7 +55,7 @@ class TestRateLimiter:
     @pytest.fixture
     def limiter(self):
         """Create a test rate limiter."""
-        from src.middleware.rate_limit import RateLimiter, RateLimitConfig
+        from src.middleware.rate_limit import RateLimitConfig, RateLimiter
 
         config = RateLimitConfig(
             requests_per_minute=60,
@@ -180,7 +180,7 @@ class TestRateLimitMiddleware:
     @pytest.fixture
     def middleware(self):
         """Create test middleware."""
-        from src.middleware.rate_limit import RateLimitMiddleware, RateLimiter
+        from src.middleware.rate_limit import RateLimitMiddleware
 
         app = AsyncMock()
         return RateLimitMiddleware(app)

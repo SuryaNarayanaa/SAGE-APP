@@ -3,19 +3,18 @@ Answer synthesizer that generates cited responses from retrieved context.
 Combines retrieval results with LLM generation for RAG.
 """
 
-from typing import Optional
-from dataclasses import dataclass, field
 import logging
 import re
+from dataclasses import dataclass, field
+from typing import Optional
 
 from ..retrieval.hybrid_retriever import (
     HybridSearchResult,
-    RetrievedContext,
     RetrievalSource,
+    RetrievedContext,
 )
-from .llm_client import LLMClient, LLMResponse, llm_client
-from .prompts import format_rag_prompt, RAG_SYSTEM_PROMPT
-
+from .llm_client import LLMClient, llm_client
+from .prompts import format_rag_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -115,8 +114,8 @@ class AnswerSynthesizer:
         search_result: HybridSearchResult,
         max_contexts: int = 10,
         include_web_answer: bool = True,
-        user_openrouter_key: str = None,
-        user_model: str = None,
+        user_openrouter_key: Optional[str] = None,
+        user_model: Optional[str] = None,
     ) -> SynthesizedAnswer:
         """
         Generate an answer from search results.

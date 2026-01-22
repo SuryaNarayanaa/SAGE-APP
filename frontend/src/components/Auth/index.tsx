@@ -1,52 +1,62 @@
 import * as React from "react"
-import { ArrowRight, Github, Mail, Lock, User, UserCircle, Loader2 } from "lucide-react"
+import { ArrowRight, Github, Mail, Lock, User, Loader2 } from "lucide-react"
+import { useAuthActions } from "@convex-dev/auth/react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { SageLogo } from "@/components/ui/icons"
 
+type AuthFlow = "signIn" | "signUp";
+
 interface AuthPageProps {
-  mode: "login" | "register"
-  onSwitch: () => void
-  onSuccess: (email: string, name: string) => Promise<void>
+  onSuccess?: () => void;
 }
 
-export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
-  const [email, setEmail] = React.useState("")
-  const [name, setName] = React.useState("")
-  const [isLoading, setIsLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
+export function AuthPage({ onSuccess }: AuthPageProps) {
+  const { signIn } = useAuthActions();
+  const [flow, setFlow] = React.useState<AuthFlow>("signIn");
+  const [isLoading, setIsLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setIsLoading(true)
-    setError(null)
+  const handlePasswordAuth = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setIsLoading(true);
+    setError(null);
     
     try {
-      const displayName = mode === "register" ? name : email.split("@")[0]
-      await onSuccess(email, displayName)
+      const formData = new FormData(e.currentTarget);
+      formData.set("flow", flow);
+      
+      const result = await signIn("password", formData);
+      
+      if (result?.signingIn === false) {
+        // Sign-in failed
+        setError("Invalid credentials. Please try again.");
+      } else {
+        onSuccess?.();
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed")
+      console.error("Auth error:", err);
+      setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
-      setIsLoading(false)
+      setIsLoading(false);
     }
-  }
+  };
 
-  const handleGuestAccess = async () => {
-    setIsLoading(true)
-    setError(null)
+  const handleOAuthSignIn = async (provider: "github" | "google") => {
+    setIsLoading(true);
+    setError(null);
     
     try {
-      // Create a guest session with a unique identifier
-      const guestId = `guest_${Date.now()}`
-      await onSuccess(`${guestId}@sage.local`, "Guest User")
+      await signIn(provider);
+      // OAuth redirects, so we don't need to handle success here
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Guest access failed")
-    } finally {
-      setIsLoading(false)
+      console.error("OAuth error:", err);
+      setError(err instanceof Error ? err.message : `${provider} sign-in failed`);
+      setIsLoading(false);
     }
-  }
+  };
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4 relative overflow-hidden">
@@ -67,22 +77,33 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
           </div>
           <div className="space-y-2">
             <CardTitle className="text-2xl font-bold tracking-tight">
-              {mode === "login" ? "Welcome Back" : "Initialize Account"}
+              {flow === "signIn" ? "Welcome Back" : "Create Account"}
             </CardTitle>
             <CardDescription className="text-muted-foreground/80 font-medium">
-              {mode === "login" 
-                ? "Authenticate to access the neural cortex." 
-                : "Join the SAGE enterprise network."}
+              {flow === "signIn" 
+                ? "Sign in to access the SAGE platform." 
+                : "Join SAGE to get started."}
             </CardDescription>
           </div>
         </CardHeader>
         <CardContent className="space-y-6">
+          {/* OAuth Buttons */}
           <div className="grid grid-cols-2 gap-4">
-            <Button variant="outline" className="bg-background/20 border-border/40 hover:bg-background/40 h-10" disabled={isLoading}>
+            <Button 
+              variant="outline" 
+              className="bg-background/20 border-border/40 hover:bg-background/40 h-10" 
+              disabled={isLoading}
+              onClick={() => handleOAuthSignIn("github")}
+            >
               <Github className="w-4 h-4 mr-2" />
-              Github
+              GitHub
             </Button>
-            <Button variant="outline" className="bg-background/20 border-border/40 hover:bg-background/40 h-10" disabled={isLoading}>
+            <Button 
+              variant="outline" 
+              className="bg-background/20 border-border/40 hover:bg-background/40 h-10" 
+              disabled={isLoading}
+              onClick={() => handleOAuthSignIn("google")}
+            >
               <Mail className="w-4 h-4 mr-2" />
               Google
             </Button>
@@ -93,7 +114,7 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
               <span className="w-full border-t border-border/30" />
             </div>
             <div className="relative flex justify-center text-[10px] uppercase tracking-widest font-mono">
-              <span className="bg-background/0 px-2 text-muted-foreground backdrop-blur-xl">Or continue with</span>
+              <span className="bg-background/0 px-2 text-muted-foreground backdrop-blur-xl">Or continue with email</span>
             </div>
           </div>
 
@@ -103,16 +124,16 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
             </div>
           )}
 
-          <form className="space-y-4" onSubmit={handleSubmit}>
-            {mode === "register" && (
+          {/* Password Form */}
+          <form className="space-y-4" onSubmit={handlePasswordAuth}>
+            {flow === "signUp" && (
               <div className="space-y-2">
                 <div className="relative group">
                   <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground group-focus-within:text-primary transition-colors" />
                   <Input 
+                    name="name"
                     placeholder="Full Name" 
                     className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" 
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
                     disabled={isLoading}
                     required 
                   />
@@ -123,11 +144,10 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
               <div className="relative group">
                 <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground group-focus-within:text-primary transition-colors" />
                 <Input 
+                  name="email"
                   type="email" 
-                  placeholder="name@enterprise.com" 
+                  placeholder="name@example.com" 
                   className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" 
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
                   disabled={isLoading}
                   required 
                 />
@@ -137,10 +157,12 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
               <div className="relative group">
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground group-focus-within:text-primary transition-colors" />
                 <Input 
+                  name="password"
                   type="password" 
-                  placeholder="••••••••" 
+                  placeholder="Password (min 8 characters)" 
                   className="pl-10 bg-background/30 border-border/40 h-10 transition-all focus-visible:bg-background/50" 
                   disabled={isLoading}
+                  minLength={8}
                   required 
                 />
               </div>
@@ -151,33 +173,25 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
               disabled={isLoading}
             >
               {isLoading ? (
-                <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Authenticating...</>
+                <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Processing...</>
               ) : (
-                <>{mode === "login" ? "AUTHENTICATE" : "REGISTER"}<ArrowRight className="w-4 h-4 ml-2" /></>
+                <>{flow === "signIn" ? "Sign In" : "Create Account"}<ArrowRight className="w-4 h-4 ml-2" /></>
               )}
-            </Button>
-            
-            <Button 
-              type="button" 
-              variant="ghost" 
-              className="w-full text-muted-foreground hover:text-foreground font-mono text-xs"
-              onClick={handleGuestAccess}
-              disabled={isLoading}
-            >
-              <UserCircle className="w-4 h-4 mr-2" />
-              CONTINUE_AS_GUEST
             </Button>
           </form>
         </CardContent>
         <CardFooter className="flex flex-col space-y-4 pt-2">
           <p className="text-xs text-center text-muted-foreground">
-            {mode === "login" ? "New to the network?" : "Already connected?"}{" "}
+            {flow === "signIn" ? "Don't have an account?" : "Already have an account?"}{" "}
             <button 
-              onClick={onSwitch}
+              onClick={() => {
+                setFlow(flow === "signIn" ? "signUp" : "signIn");
+                setError(null);
+              }}
               className="text-primary font-bold hover:underline underline-offset-4"
               disabled={isLoading}
             >
-              {mode === "login" ? "Initialize" : "Login"}
+              {flow === "signIn" ? "Sign Up" : "Sign In"}
             </button>
           </p>
         </CardFooter>
@@ -186,7 +200,7 @@ export function AuthPage({ mode, onSwitch, onSuccess }: AuthPageProps) {
       {/* Trust Badge */}
       <div className="absolute bottom-8 flex items-center gap-3 px-5 py-2.5 rounded-full bg-background/40 border border-white/5 backdrop-blur-md shadow-lg">
         <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-500 border-none text-[9px] uppercase tracking-widest font-bold font-mono">Secured</Badge>
-        <span className="text-[10px] text-muted-foreground font-medium tracking-wide">Enterprise-Grade Encryption</span>
+        <span className="text-[10px] text-muted-foreground font-medium tracking-wide">End-to-End Encryption</span>
       </div>
     </div>
   )

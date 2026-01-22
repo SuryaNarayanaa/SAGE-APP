@@ -4,17 +4,16 @@ Provides integration with external services (Convex, job management, pipeline).
 """
 
 from .convex_client import (
+    ConvexChunk,
     ConvexClient,
     ConvexDocument,
-    ConvexChunk,
-    convex_client,
 )
 from .job_manager import (
-    JobStatus,
-    JobStep,
-    JobProgress,
     Job,
     JobManager,
+    JobProgress,
+    JobStatus,
+    JobStep,
     job_manager,
 )
 from .pipeline import (
@@ -27,7 +26,6 @@ __all__ = [
     "ConvexClient",
     "ConvexDocument",
     "ConvexChunk",
-    "convex_client",
     # Job Manager
     "JobStatus",
     "JobStep",

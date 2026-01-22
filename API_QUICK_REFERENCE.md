@@ -9,7 +9,7 @@ import { Doc, Id } from "../convex/_generated/dataModel";
 ```
 
 ---
-
+edit from nvim 
 ## 📚 Core APIs
 
 ### Users & Workspaces

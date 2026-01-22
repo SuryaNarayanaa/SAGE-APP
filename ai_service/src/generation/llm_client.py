@@ -3,17 +3,15 @@ Unified LLM client with OpenRouter as primary, Gemini as fallback 1, and Ollama 
 Provides async interface for LLM inference with automatic failover.
 """
 
-import asyncio
-from typing import Optional, AsyncIterator
-from dataclasses import dataclass
 import logging
+from dataclasses import dataclass
+from typing import AsyncIterator, Optional
 
 import ollama
 
 from ..config.settings import settings
-from .gemini_client import GeminiClient, gemini_client
-from .openrouter_client import OpenRouterClient, openrouter_client
-
+from .gemini_client import GeminiClient
+from .openrouter_client import OpenRouterClient
 
 logger = logging.getLogger(__name__)
 

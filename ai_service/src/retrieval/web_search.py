@@ -3,14 +3,13 @@ Web search retrieval using Tavily API.
 Augments knowledge base with real-time web information.
 """
 
-from typing import Optional
-from dataclasses import dataclass, field
 import logging
+from dataclasses import dataclass, field
+from typing import Optional
 
 from tavily import TavilyClient
 
 from ..config.settings import settings
-
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +40,7 @@ class WebSearchRetriever:
     Provides real-time web augmentation for RAG.
     """
 
-    def __init__(
-        self, api_key: str = None, max_results: int = 5, search_depth: str = "basic"
-    ):
+    def __init__(self, api_key: str = None, max_results: int = 5, search_depth: str = "basic"):
         """
         Initialize web search retriever.
 
@@ -123,13 +120,9 @@ class WebSearchRetriever:
                     )
                 )
 
-            logger.info(
-                f"Web search returned {len(results)} results for: {query[:50]}..."
-            )
+            logger.info(f"Web search returned {len(results)} results for: {query[:50]}...")
 
-            return WebSearchResponse(
-                query=query, results=results, answer=response.get("answer")
-            )
+            return WebSearchResponse(query=query, results=results, answer=response.get("answer"))
 
         except Exception as e:
             logger.error(f"Web search failed: {e}")

@@ -3,23 +3,27 @@ Tests for Ingestion API endpoints.
 """
 
 import pytest
+import pytest_asyncio
 from unittest.mock import MagicMock, patch, AsyncMock
-from fastapi.testclient import TestClient
+from httpx import AsyncClient, ASGITransport
 from fastapi import FastAPI
 
 # Import the router
 from src.api.routes.ingest import router, ProcessRequest, ProcessURLRequest
-
+from src.api.dependencies import get_convex_client, get_orchestrator, get_graph_builder
 
 # Create a test app
 app = FastAPI()
 app.include_router(router)
 
 
-@pytest.fixture
-def client():
+@pytest_asyncio.fixture
+async def client():
     """Create test client."""
-    return TestClient(app)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        yield c
 
 
 @pytest.fixture
@@ -28,6 +32,7 @@ def mock_convex_client():
     mock = MagicMock()
     mock.download_file = AsyncMock(return_value="/tmp/test.pdf")
     mock.update_document_status = AsyncMock()
+    mock.update_job_progress = AsyncMock()
     mock.delete_document = AsyncMock(return_value=True)
     return mock
 
@@ -65,130 +70,153 @@ def mock_neo4j_client():
     mock.get_all_documents = AsyncMock(return_value=[])
     mock.delete_document = AsyncMock(return_value=True)
     mock.delete_document_by_convex_id = AsyncMock(return_value=True)
+    mock.delete_documents_batch = AsyncMock(return_value=1)
     return mock
 
 
 class TestProcessEndpoint:
     """Tests for POST /api/process endpoint."""
 
-    def test_process_document_missing_fields(self, client):
+    @pytest.mark.asyncio
+    async def test_process_document_missing_fields(self, client):
         """Test that required fields are validated."""
-        response = client.post("/api/process", json={})
-        assert response.status_code == 422  # Validation error
+        # Need overrides even for validation failure if dependencies are checked first
+        # But usually validation happens first.
+        # However, we can add dummy overrides just in case.
+        # Actually, let's try without, but if it failed before with RuntimeError, it means deps run first.
+        # So we supply dummy overrides.
+        app.dependency_overrides[get_convex_client] = lambda: MagicMock()
+        app.dependency_overrides[get_orchestrator] = lambda: MagicMock()
+        app.dependency_overrides[get_graph_builder] = lambda: MagicMock()
 
-    def test_process_document_success(
-        self, client, mock_orchestrator, mock_convex_client
+        try:
+            response = await client.post("/api/process", json={})
+            assert response.status_code == 422  # Validation error
+        finally:
+            app.dependency_overrides = {}
+
+    @pytest.mark.asyncio
+    async def test_process_document_success(
+        self, client, mock_orchestrator, mock_convex_client, mock_graph_builder
     ):
         """Test successful document processing."""
-        # Mock the dependencies
-        with (
-            patch(
-                "src.api.routes.ingest.get_convex_client",
-                return_value=mock_convex_client,
-            ),
-            patch(
-                "src.api.routes.ingest.get_orchestrator", return_value=mock_orchestrator
-            ),
-            patch("src.api.routes.ingest.graph_builder") as mock_graph_builder,
-            patch("httpx.AsyncClient") as mock_http_client,
-        ):
-            # Mock HTTP response for file download
-            mock_response = MagicMock()
-            mock_response.content = b"test content"
-            mock_response.raise_for_status = MagicMock()
-            mock_http_client.return_value.__aenter__ = AsyncMock(
-                return_value=MagicMock()
-            )
-            mock_http_client.return_value.__aenter__.return_value.get = AsyncMock(
-                return_value=mock_response
-            )
+        # Override dependencies
+        app.dependency_overrides[get_convex_client] = lambda: mock_convex_client
+        app.dependency_overrides[get_orchestrator] = lambda: mock_orchestrator
+        app.dependency_overrides[get_graph_builder] = lambda: mock_graph_builder
 
-            # Mock parser result
-            mock_orchestrator.process.return_value = MagicMock(
-                success=True,
-                contents=[],
-                error=None,
-            )
+        try:
+            # Mock HTTP response for file download (if URL provided)
+            # But here we simulate fileUrl provided logic
+            with patch("httpx.AsyncClient") as mock_http_client:
+                mock_response = MagicMock()
+                mock_response.content = b"test content"
+                mock_response.raise_for_status = MagicMock()
+                mock_http_client.return_value.__aenter__.return_value.get = AsyncMock(
+                    return_value=mock_response
+                )
 
-            # Mock graph builder
-            mock_doc = MagicMock()
-            mock_doc.chunk_count = 5
-            mock_doc.entity_count = 3
-            mock_graph_builder.build_from_parser_result = AsyncMock(
-                return_value=mock_doc
-            )
-
-            response = client.post(
-                "/api/process",
-                json={
-                    "storageId": "storage123",
-                    "documentId": "doc123",
-                    "filename": "test.pdf",
-                    "fileType": "pdf",
-                    "fileUrl": "https://example.com/test.pdf",
-                },
-            )
-
-            # Should work or return queue message
-            assert response.status_code in [200, 500]
-
-
-class TestProcessURLEndpoint:
-    """Tests for POST /api/process-url endpoint."""
-
-    def test_process_url_missing_url(self, client):
-        """Test that URL is required."""
-        response = client.post("/api/process-url", json={})
-        assert response.status_code == 422
-
-    def test_process_url_with_valid_youtube(self, client, mock_orchestrator):
-        """Test processing a YouTube URL."""
-        with patch(
-            "src.api.routes.ingest.get_orchestrator", return_value=mock_orchestrator
-        ):
-            with patch("src.api.routes.ingest.graph_builder") as mock_graph_builder:
                 # Mock parser result
-                mock_content = MagicMock()
-                mock_content.content_type.value = "youtube"
                 mock_orchestrator.process.return_value = MagicMock(
                     success=True,
-                    contents=[mock_content],
+                    contents=[],
                     error=None,
                 )
 
                 # Mock graph builder
                 mock_doc = MagicMock()
-                mock_doc.chunk_count = 10
-                mock_doc.entity_count = 5
-                mock_graph_builder.build_from_parser_result = AsyncMock(
-                    return_value=mock_doc
+                mock_doc.chunk_count = 5
+                mock_doc.entity_count = 3
+                mock_graph_builder.build_from_parser_result.return_value = mock_doc
+
+                response = await client.post(
+                    "/api/process",
+                    json={
+                        "storageId": "storage123",
+                        "documentId": "doc123",
+                        "filename": "test.pdf",
+                        "fileType": "pdf",
+                        "fileUrl": "https://example.com/test.pdf",
+                    },
                 )
 
-                response = client.post(
-                    "/api/process-url",
-                    json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
-                )
+                # Should work
+                assert response.status_code == 200
+                data = response.json()
+                assert data["success"] is True
+                assert data["documentId"] == "doc123"
+        finally:
+            app.dependency_overrides = {}
 
-                # Check response
-                if response.status_code == 200:
-                    data = response.json()
-                    assert data["success"] is True
-                    assert "document_id" in data
+
+class TestProcessURLEndpoint:
+    """Tests for POST /api/process-url endpoint."""
+
+    @pytest.mark.asyncio
+    async def test_process_url_missing_url(self, client):
+        """Test that URL is required."""
+        app.dependency_overrides[get_orchestrator] = lambda: MagicMock()
+        app.dependency_overrides[get_graph_builder] = lambda: MagicMock()
+
+        try:
+            response = await client.post("/api/process-url", json={})
+            assert response.status_code == 422
+        finally:
+            app.dependency_overrides = {}
+
+    @pytest.mark.asyncio
+    async def test_process_url_with_valid_youtube(
+        self, client, mock_orchestrator, mock_graph_builder
+    ):
+        """Test processing a YouTube URL."""
+        app.dependency_overrides[get_orchestrator] = lambda: mock_orchestrator
+        app.dependency_overrides[get_graph_builder] = lambda: mock_graph_builder
+
+        try:
+            # Mock parser result
+            mock_content = MagicMock()
+            mock_content.content_type.value = "youtube"
+            mock_orchestrator.process.return_value = MagicMock(
+                success=True,
+                contents=[mock_content],
+                error=None,
+            )
+
+            # Mock graph builder
+            mock_doc = MagicMock()
+            mock_doc.chunk_count = 10
+            mock_doc.entity_count = 5
+            mock_graph_builder.build_from_parser_result.return_value = mock_doc
+
+            response = await client.post(
+                "/api/process-url",
+                json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+            )
+
+            # Check response
+            if response.status_code == 200:
+                data = response.json()
+                assert data["success"] is True
+                assert "documentId" in data
+        finally:
+            app.dependency_overrides = {}
 
 
 class TestStatusEndpoint:
     """Tests for GET /api/status/{document_id} endpoint."""
 
-    def test_get_status_not_found(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_status_not_found(self, client, mock_neo4j_client):
         """Test status for non-existent document."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             mock_neo4j_client.get_document.return_value = None
 
-            response = client.get("/api/status/nonexistent123")
+            response = await client.get("/api/status/nonexistent123")
 
             assert response.status_code == 404
 
-    def test_get_status_success(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_status_success(self, client, mock_neo4j_client):
         """Test successful status retrieval."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             from datetime import datetime
@@ -204,7 +232,7 @@ class TestStatusEndpoint:
 
             mock_neo4j_client.get_document.return_value = mock_doc
 
-            response = client.get("/api/status/doc123")
+            response = await client.get("/api/status/doc123")
 
             assert response.status_code == 200
             data = response.json()
@@ -215,22 +243,24 @@ class TestStatusEndpoint:
 class TestDocumentsEndpoint:
     """Tests for GET /api/documents endpoint."""
 
-    def test_get_documents_empty(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_documents_empty(self, client, mock_neo4j_client):
         """Test empty documents list."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             mock_neo4j_client.get_all_documents.return_value = []
 
-            response = client.get("/api/documents")
+            response = await client.get("/api/documents")
 
             assert response.status_code == 200
             assert response.json() == []
 
-    def test_get_documents_with_user_filter(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_documents_with_user_filter(self, client, mock_neo4j_client):
         """Test documents filtered by user."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             mock_neo4j_client.get_all_documents.return_value = []
 
-            response = client.get("/api/documents?user_id=user123")
+            response = await client.get("/api/documents?user_id=user123")
 
             assert response.status_code == 200
             mock_neo4j_client.get_all_documents.assert_called_once_with(
@@ -241,59 +271,73 @@ class TestDocumentsEndpoint:
 class TestDeleteEndpoint:
     """Tests for DELETE /api/document/{document_id} endpoint."""
 
-    def test_delete_document_not_found(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_delete_document_not_found(self, client, mock_neo4j_client):
         """Test deleting non-existent document."""
-        with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
-            mock_neo4j_client.get_document.return_value = None
-            mock_neo4j_client.delete_document.return_value = False
+        # Need dummy override for dependency
+        app.dependency_overrides[get_convex_client] = lambda: MagicMock()
 
-            response = client.delete("/api/document/nonexistent123")
+        try:
+            with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
+                mock_neo4j_client.get_document.return_value = None
+                mock_neo4j_client.delete_document.return_value = False
 
-            assert response.status_code == 404
+                response = await client.delete("/api/document/nonexistent123")
 
-    def test_delete_document_success(self, client, mock_neo4j_client):
+                assert response.status_code == 404
+        finally:
+            app.dependency_overrides = {}
+
+    @pytest.mark.asyncio
+    async def test_delete_document_success(
+        self, client, mock_neo4j_client, mock_convex_client
+    ):
         """Test successful document deletion."""
-        with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
-            mock_doc = MagicMock()
-            mock_doc.convex_document_id = "convex123"
-            mock_neo4j_client.get_document.return_value = mock_doc
-            mock_neo4j_client.delete_document.return_value = True
+        app.dependency_overrides[get_convex_client] = lambda: mock_convex_client
 
-            with patch("src.api.routes.ingest.convex_client") as mock_convex:
-                mock_convex.delete_document = AsyncMock(return_value=True)
+        try:
+            with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
+                mock_doc = MagicMock()
+                mock_doc.convex_document_id = "convex123"
+                mock_neo4j_client.get_document.return_value = mock_doc
+                mock_neo4j_client.delete_document.return_value = True
 
-                response = client.delete("/api/document/doc123")
+                response = await client.delete("/api/document/doc123")
 
                 assert response.status_code == 200
                 data = response.json()
                 assert data["success"] is True
+        finally:
+            app.dependency_overrides = {}
 
 
 class TestWebhookDeleteEndpoint:
     """Tests for POST /api/webhook/delete endpoint."""
 
-    def test_webhook_delete_success(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_webhook_delete_success(self, client, mock_neo4j_client):
         """Test webhook delete for existing document."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             mock_neo4j_client.delete_document_by_convex_id.return_value = True
 
-            response = client.post(
+            response = await client.post(
                 "/api/webhook/delete",
-                json={"document_id": "convex123"},
+                json={"documentId": "convex123"},
             )
 
             assert response.status_code == 200
             data = response.json()
             assert data["success"] is True
 
-    def test_webhook_delete_not_found(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_webhook_delete_not_found(self, client, mock_neo4j_client):
         """Test webhook delete for non-existent document (should still succeed)."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             mock_neo4j_client.delete_document_by_convex_id.return_value = False
 
-            response = client.post(
+            response = await client.post(
                 "/api/webhook/delete",
-                json={"document_id": "unknown123"},
+                json={"documentId": "unknown123"},
             )
 
             # Should still return 200 (document may not have been processed)
@@ -305,30 +349,36 @@ class TestWebhookDeleteEndpoint:
 class TestSupportedTypesEndpoint:
     """Tests for GET /api/supported-types endpoint."""
 
-    def test_get_supported_types(self, client, mock_orchestrator):
+    @pytest.mark.asyncio
+    async def test_get_supported_types(self, client, mock_orchestrator):
         """Test getting supported file types."""
-        with patch("src.api.routes.ingest.orchestrator", mock_orchestrator):
-            response = client.get("/api/supported-types")
+        app.dependency_overrides[get_orchestrator] = lambda: mock_orchestrator
 
+        try:
+            response = await client.get("/api/supported-types")
             assert response.status_code == 200
             data = response.json()
             assert "types" in data
+        finally:
+            app.dependency_overrides = {}
 
 
 class TestChunksEndpoint:
     """Tests for GET /api/document/{document_id}/chunks endpoint."""
 
-    def test_get_chunks_empty(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_chunks_empty(self, client, mock_neo4j_client):
         """Test getting chunks for document with no chunks."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             mock_neo4j_client.get_chunks_by_document.return_value = []
 
-            response = client.get("/api/document/doc123/chunks")
+            response = await client.get("/api/document/doc123/chunks")
 
             assert response.status_code == 200
             assert response.json() == []
 
-    def test_get_chunks_with_limit(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_chunks_with_limit(self, client, mock_neo4j_client):
         """Test getting chunks with limit parameter."""
         with patch("src.api.routes.ingest.neo4j_client", mock_neo4j_client):
             mock_chunks = [
@@ -344,7 +394,7 @@ class TestChunksEndpoint:
             ]
             mock_neo4j_client.get_chunks_by_document.return_value = mock_chunks
 
-            response = client.get("/api/document/doc123/chunks?limit=3")
+            response = await client.get("/api/document/doc123/chunks?limit=3")
 
             assert response.status_code == 200
             data = response.json()

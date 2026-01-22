@@ -3,23 +3,27 @@ Tests for Query API endpoints.
 """
 
 import pytest
+import pytest_asyncio
 from unittest.mock import MagicMock, patch, AsyncMock
-from fastapi.testclient import TestClient
+from httpx import AsyncClient, ASGITransport
 from fastapi import FastAPI
-from datetime import datetime
 
 # Import the router
 from src.api.routes.query import router
+from src.api.dependencies import get_convex_client
 
 # Create a test app
 app = FastAPI()
 app.include_router(router)
 
 
-@pytest.fixture
-def client():
+@pytest_asyncio.fixture
+async def client():
     """Create test client."""
-    return TestClient(app)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        yield c
 
 
 @pytest.fixture
@@ -57,223 +61,289 @@ def mock_neo4j_client():
     return mock
 
 
-@pytest.fixture
-def mock_vector_retriever():
-    """Mock VectorRetriever."""
-    mock = MagicMock()
-    mock.search = AsyncMock()
-    return mock
-
-
-@pytest.fixture
-def mock_graph_retriever():
-    """Mock GraphRetriever."""
-    mock = MagicMock()
-    mock.search_by_entity = AsyncMock()
-    return mock
-
-
-@pytest.fixture
-def mock_web_retriever():
-    """Mock WebRetriever."""
-    mock = MagicMock()
-    mock.search = AsyncMock()
-    return mock
-
-
 class TestAskEndpoint:
     """Tests for POST /query/ask endpoint."""
 
-    def test_ask_question_success(
-        self, client, mock_convex_client, mock_hybrid_retriever, mock_synthesizer
+    @pytest.mark.asyncio
+    async def test_ask_missing_fields(self, client):
+        """Test that required fields are validated."""
+        app.dependency_overrides[get_convex_client] = lambda: MagicMock()
+        try:
+            response = await client.post("/query/ask", json={})
+            assert response.status_code == 422  # Validation error
+        finally:
+            app.dependency_overrides = {}
+
+    @pytest.mark.asyncio
+    async def test_ask_success_camel_case(
+        self, client, mock_hybrid_retriever, mock_synthesizer, mock_convex_client
     ):
-        """Test successful question answering."""
-        with (
-            patch(
-                "src.api.routes.query.get_convex_client",
-                return_value=mock_convex_client,
-            ),
-            patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever),
-            patch("src.api.routes.query.synthesizer", mock_synthesizer),
-        ):
-            # Mock search result
-            mock_search_result = MagicMock()
-            mock_search_result.contexts = []
-            mock_hybrid_retriever.search.return_value = mock_search_result
+        """Test successful query with camelCase fields (verifying fix)."""
+        app.dependency_overrides[get_convex_client] = lambda: mock_convex_client
 
-            # Mock synthesis result
-            mock_answer = MagicMock()
-            mock_answer.question = "Test question"
-            mock_answer.answer = "Test answer"
-            mock_answer.citations = []
-            mock_answer.confidence = 0.95
-            mock_answer.web_answer = None
-            mock_synthesizer.synthesize.return_value = mock_answer
+        try:
+            with (
+                patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever),
+                patch("src.api.routes.query.synthesizer", mock_synthesizer),
+            ):
+                # Mock search result
+                mock_context = MagicMock()
+                mock_context.content = "Test content"
+                mock_context.source.value = "vector"
+                mock_context.score = 0.9
+                mock_context.document_id = "doc1"
+                mock_context.chunk_id = "chunk1"
+                mock_context.page_number = 1
+                mock_context.url = "http://example.com"
+                mock_context.timestamp_start = None
+                mock_context.timestamp_end = None
 
-            response = client.post(
-                "/query/ask",
-                json={
-                    "question": "Test question",
-                    "queryId": "q123",
-                    "useWebSearch": True,
-                },
-            )
+                mock_search_result = MagicMock()
+                mock_search_result.contexts = [mock_context]
+                mock_hybrid_retriever.search.return_value = mock_search_result
 
-            assert response.status_code == 200
-            data = response.json()
-            assert data["question"] == "Test question"
-            assert data["answer"] == "Test answer"
-            assert data["confidence"] == 0.95
+                # Mock synthesis result
+                mock_citation = MagicMock()
+                mock_citation.index = 1
+                mock_citation.source_type = "pdf"
+                mock_citation.content_snippet = "snippet"
+                mock_citation.document_id = "doc1"
+                mock_citation.chunk_id = "chunk1"
+                mock_citation.page_number = 1
+                mock_citation.url = None
+                mock_citation.timestamp_start = None
+                mock_citation.timestamp_end = None
 
-            # Verify calls
-            mock_hybrid_retriever.search.assert_called_once()
-            mock_synthesizer.synthesize.assert_called_once()
-            # Since create_task is used, we can't easily await it in sync test,
-            # but we verify the response is correct.
+                mock_answer = MagicMock()
+                mock_answer.question = "Test question"
+                mock_answer.answer = "Test answer"
+                mock_answer.citations = [mock_citation]
+                mock_answer.confidence = 0.95
+                mock_answer.web_answer = None
+                mock_answer.model = "test-model"
 
-    def test_ask_question_error(
+                mock_synthesizer.synthesize.return_value = mock_answer
+
+                # Send request with camelCase fields
+                response = await client.post(
+                    "/query/ask",
+                    json={
+                        "question": "Test question",
+                        "queryId": "query123",
+                        "useWebSearch": True,
+                        "maxContexts": 3,
+                        "userOpenRouterKey": "sk-test",
+                        "userModel": "gpt-4",
+                    },
+                )
+
+                assert response.status_code == 200
+                data = response.json()
+                assert data["question"] == "Test question"
+                assert data["answer"] == "Test answer"
+                assert len(data["citations"]) == 1
+
+                # Verify alias mapping worked
+                mock_hybrid_retriever.search.assert_called_once()
+                call_kwargs = mock_hybrid_retriever.search.call_args[1]
+                assert call_kwargs["query"] == "Test question"
+                assert call_kwargs["use_web"] is True
+                assert call_kwargs["top_k"] == 3
+
+                # Verify synthesizer called with user prefs
+                mock_synthesizer.synthesize.assert_called_once()
+                synth_kwargs = mock_synthesizer.synthesize.call_args[1]
+                assert synth_kwargs["user_openrouter_key"] == "sk-test"
+                assert synth_kwargs["user_model"] == "gpt-4"
+        finally:
+            app.dependency_overrides = {}
+
+    @pytest.mark.asyncio
+    async def test_ask_question_error(
         self, client, mock_convex_client, mock_hybrid_retriever
     ):
         """Test error handling in ask endpoint."""
-        with (
-            patch(
-                "src.api.routes.query.get_convex_client",
-                return_value=mock_convex_client,
-            ),
-            patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever),
-        ):
-            mock_hybrid_retriever.search.side_effect = Exception("Search failed")
+        app.dependency_overrides[get_convex_client] = lambda: mock_convex_client
 
-            response = client.post(
-                "/query/ask",
-                json={"question": "Test question"},
-            )
+        try:
+            with patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever):
+                mock_hybrid_retriever.search.side_effect = Exception("Search failed")
 
-            assert response.status_code == 500
-            assert "Search failed" in response.json()["detail"]
+                response = await client.post(
+                    "/query/ask",
+                    json={"question": "Test question"},
+                )
+
+                assert response.status_code == 500
+                assert "Search failed" in response.json()["detail"]
+        finally:
+            app.dependency_overrides = {}
 
 
 class TestNeuralQueryEndpoint:
     """Tests for POST /query/neural-query endpoint."""
 
-    def test_neural_query_success(
-        self, client, mock_convex_client, mock_hybrid_retriever, mock_synthesizer
+    @pytest.mark.asyncio
+    async def test_neural_query_camel_case(
+        self, client, mock_hybrid_retriever, mock_synthesizer, mock_convex_client
     ):
-        """Test successful neural query."""
-        with (
-            patch(
-                "src.api.routes.query.get_convex_client",
-                return_value=mock_convex_client,
-            ),
-            patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever),
-            patch("src.api.routes.query.synthesizer", mock_synthesizer),
-        ):
-            # Mock search result
-            mock_search_result = MagicMock()
-            mock_hybrid_retriever.search_neural.return_value = mock_search_result
+        """Test neural query with camelCase fields."""
+        app.dependency_overrides[get_convex_client] = lambda: mock_convex_client
 
-            # Mock synthesis result
-            mock_answer = MagicMock()
-            mock_answer.question = "Test question"
-            mock_answer.answer = "Neural answer"
-            mock_answer.citations = []
-            mock_answer.confidence = 0.98
-            mock_answer.web_answer = None
-            mock_synthesizer.synthesize.return_value = mock_answer
+        try:
+            with (
+                patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever),
+                patch("src.api.routes.query.synthesizer", mock_synthesizer),
+            ):
+                # Setup mocks (minimal for this test)
+                mock_search_result = MagicMock()
+                mock_search_result.contexts = []
+                mock_hybrid_retriever.search_neural.return_value = mock_search_result
 
-            response = client.post(
-                "/query/neural-query",
-                json={"question": "Test question", "expandQuery": True, "rerank": True},
-            )
+                mock_answer = MagicMock()
+                mock_answer.question = "Test"
+                mock_answer.answer = "Answer"
+                mock_answer.citations = []
+                mock_answer.confidence = 1.0
+                mock_answer.web_answer = None
+                mock_answer.model = "test-model"
+                mock_synthesizer.synthesize.return_value = mock_answer
 
-            assert response.status_code == 200
-            data = response.json()
-            assert data["answer"] == "Neural answer"
+                response = await client.post(
+                    "/query/neural-query",
+                    json={
+                        "question": "Test",
+                        "queryId": "q1",
+                        "expandQuery": True,
+                        "rerank": True,
+                        "useWebSearch": False,
+                    },
+                )
 
-            mock_hybrid_retriever.search_neural.assert_called_once()
+                assert response.status_code == 200
+
+                # Verify alias mapping
+                mock_hybrid_retriever.search_neural.assert_called_once()
+                call_kwargs = mock_hybrid_retriever.search_neural.call_args[1]
+                assert call_kwargs["expand"] is True
+                assert call_kwargs["rerank"] is True
+        finally:
+            app.dependency_overrides = {}
 
 
 class TestGlobalSearchEndpoint:
     """Tests for POST /query/global-search endpoint."""
 
-    def test_global_search_success(
+    @pytest.mark.asyncio
+    async def test_global_search_success(
         self, client, mock_convex_client, mock_hybrid_retriever
     ):
         """Test successful global search."""
-        with (
-            patch(
-                "src.api.routes.query.get_convex_client",
-                return_value=mock_convex_client,
-            ),
-            patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever),
-        ):
-            # Mock contexts
-            mock_ctx = MagicMock()
-            mock_ctx.content = "Test content"
-            mock_ctx.source.value = "vector"
-            mock_ctx.score = 0.9
-            mock_ctx.document_id = "doc1"
-            mock_ctx.chunk_id = "chunk1"
-            mock_ctx.page_number = 1
-            mock_ctx.url = None
-            mock_ctx.metadata = {}
+        app.dependency_overrides[get_convex_client] = lambda: mock_convex_client
 
-            mock_result = MagicMock()
-            mock_result.contexts = [mock_ctx]
-            mock_hybrid_retriever.search_neural.return_value = mock_result
+        try:
+            with patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever):
+                # Mock contexts
+                mock_ctx = MagicMock()
+                mock_ctx.content = "Test content"
+                mock_ctx.source.value = "vector"
+                mock_ctx.score = 0.9
+                mock_ctx.document_id = "doc1"
+                mock_ctx.chunk_id = "chunk1"
+                mock_ctx.page_number = 1
+                mock_ctx.url = None
+                mock_ctx.metadata = {}
 
-            response = client.post(
-                "/query/global-search",
-                json={"query": "Global query", "topK": 5},
-            )
+                mock_result = MagicMock()
+                mock_result.contexts = [mock_ctx]
+                mock_hybrid_retriever.search_neural.return_value = mock_result
 
-            assert response.status_code == 200
-            data = response.json()
-            assert data["query"] == "Global query"
-            assert len(data["results"]) == 1
-            assert data["results"][0]["content"] == "Test content"
+                response = await client.post(
+                    "/query/global-search",
+                    json={"query": "Global query", "topK": 5},
+                )
+
+                assert response.status_code == 200
+                data = response.json()
+                assert data["query"] == "Global query"
+                assert len(data["results"]) == 1
+                assert data["results"][0]["content"] == "Test content"
+        finally:
+            app.dependency_overrides = {}
 
 
 class TestSearchEndpoint:
     """Tests for POST /query/search endpoint."""
 
-    def test_search_hybrid(self, client, mock_hybrid_retriever):
-        """Test hybrid search type."""
+    @pytest.mark.asyncio
+    async def test_search_camel_case(self, client, mock_hybrid_retriever):
+        """Test search with camelCase fields."""
         with patch("src.api.routes.query.hybrid_retriever", mock_hybrid_retriever):
-            mock_ctx = MagicMock()
-            mock_ctx.content = "Hybrid content"
-            mock_ctx.source.value = "vector"
-            mock_ctx.score = 0.8
-            mock_ctx.document_id = "doc1"
-            mock_ctx.chunk_id = "chunk1"
-            mock_ctx.page_number = 1
-            mock_ctx.url = None
+            mock_search_result = MagicMock()
+            mock_search_result.contexts = []
+            mock_hybrid_retriever.search.return_value = mock_search_result
 
-            mock_result = MagicMock()
-            mock_result.contexts = [mock_ctx]
-            mock_hybrid_retriever.search.return_value = mock_result
-
-            response = client.post(
+            response = await client.post(
                 "/query/search",
-                json={"query": "test", "searchType": "hybrid"},
+                json={
+                    "query": "test",
+                    "queryId": "q1",
+                    "topK": 5,
+                    "searchType": "hybrid",
+                    "documentIds": ["doc1"],
+                },
             )
 
             assert response.status_code == 200
-            assert response.json()["results"][0]["content"] == "Hybrid content"
 
-    def test_search_invalid_type(self, client):
+            mock_hybrid_retriever.search.assert_called_once()
+            call_kwargs = mock_hybrid_retriever.search.call_args[1]
+            assert call_kwargs["top_k"] == 5
+            assert call_kwargs["document_ids"] == ["doc1"]
+
+    @pytest.mark.asyncio
+    async def test_search_invalid_type(self, client):
         """Test invalid search type."""
-        response = client.post(
+        response = await client.post(
             "/query/search",
             json={"query": "test", "searchType": "invalid"},
         )
         assert response.status_code == 400
 
 
+class TestEntitySearchEndpoint:
+    """Tests for POST /query/entity-search endpoint."""
+
+    @pytest.mark.asyncio
+    async def test_entity_search_camel_case(self, client):
+        """Test entity search with camelCase fields."""
+        # Use patch for local import inside function
+        with patch("src.retrieval.graph_search.graph_retriever") as mock_retriever:
+            mock_result = MagicMock()
+            mock_result.chunks = []
+            mock_result.entities = []
+            mock_result.query_context = "context"
+            # Return coroutine for await
+            mock_retriever.search_by_entity = AsyncMock(return_value=mock_result)
+
+            response = await client.post(
+                "/query/entity-search",
+                json={"entityName": "Einstein", "includeRelated": True},
+            )
+
+            assert response.status_code == 200
+
+            mock_retriever.search_by_entity.assert_called_once()
+            call_kwargs = mock_retriever.search_by_entity.call_args[1]
+            assert call_kwargs["entity_name"] == "Einstein"
+            assert call_kwargs["include_related"] is True
+
+
 class TestCitationEndpoint:
     """Tests for GET /query/citation/{chunk_id} endpoint."""
 
-    def test_get_citation_success(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_citation_success(self, client, mock_neo4j_client):
         """Test getting citation context."""
         with patch("src.api.routes.query.neo4j_client", mock_neo4j_client):
             # Mock chunk context
@@ -303,7 +373,7 @@ class TestCitationEndpoint:
             }
             mock_neo4j_client.get_chunk_context.return_value = mock_context
 
-            response = client.get("/query/citation/chunk1")
+            response = await client.get("/query/citation/chunk1")
 
             assert response.status_code == 200
             data = response.json()
@@ -311,7 +381,8 @@ class TestCitationEndpoint:
             assert data["document"]["filename"] == "test.pdf"
             assert len(data["entities"]) == 1
 
-    def test_get_citation_not_found(self, client, mock_neo4j_client):
+    @pytest.mark.asyncio
+    async def test_get_citation_not_found(self, client, mock_neo4j_client):
         """Test citation not found."""
         with patch("src.api.routes.query.neo4j_client", mock_neo4j_client):
             # Return context with None chunk
@@ -322,6 +393,6 @@ class TestCitationEndpoint:
                 "entities": [],
             }
 
-            response = client.get("/query/citation/nonexistent")
+            response = await client.get("/query/citation/nonexistent")
 
             assert response.status_code == 404

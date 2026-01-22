@@ -1,9 +1,32 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { getAuthUserId } from "@convex-dev/auth/server";
 
 // ============================================================================
 // USER MANAGEMENT
 // ============================================================================
+
+/**
+ * Get current authenticated user (uses Convex Auth session)
+ */
+export const getCurrentUserByAuth = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    
+    const user = await ctx.db.get(userId);
+    if (!user) return null;
+    
+    // Initialize SAGE-specific fields if not present
+    return {
+      ...user,
+      role: user.role || "user",
+      createdAt: user.createdAt || Date.now(),
+      isActive: user.isActive ?? true,
+    };
+  },
+});
 
 /**
  * Create or update user (called from auth provider)
@@ -12,25 +35,14 @@ export const upsertUser = mutation({
   args: {
     email: v.string(),
     name: v.string(),
-    clerkUserId: v.optional(v.string()),
     avatarUrl: v.optional(v.string()),
   },
   handler: async (ctx: any, args: any) => {
-    // Check if user exists
-    let user;
-    if (args.clerkUserId) {
-      user = await ctx.db
-        .query("users")
-        .withIndex("by_clerk_user_id", (q: any) =>
-          q.eq("clerkUserId", args.clerkUserId)
-        )
-        .first();
-    } else {
-      user = await ctx.db
-        .query("users")
-        .withIndex("by_email", (q: any) => q.eq("email", args.email))
-        .first();
-    }
+    // Check if user exists by email
+    const user = await ctx.db
+      .query("users")
+      .withIndex("email", (q: any) => q.eq("email", args.email))
+      .first();
 
     if (user) {
       // Update existing user
@@ -45,7 +57,6 @@ export const upsertUser = mutation({
       const userId = await ctx.db.insert("users", {
         email: args.email,
         name: args.name,
-        clerkUserId: args.clerkUserId,
         avatarUrl: args.avatarUrl,
         role: "user",
         createdAt: Date.now(),
@@ -68,7 +79,19 @@ export const upsertUser = mutation({
 });
 
 /**
- * Get current user
+ * Get user by ID
+ */
+export const get = query({
+  args: {
+    id: v.id("users"),
+  },
+  handler: async (ctx, args) => {
+    return await ctx.db.get(args.id);
+  },
+});
+
+/**
+ * Get current user by ID (legacy - prefer getCurrentUserByAuth)
  */
 export const getCurrentUser = query({
   args: {
@@ -78,25 +101,6 @@ export const getCurrentUser = query({
     const userId = ctx.db.normalizeId("users", args.userId);
     if (!userId) return null;
     const user = await ctx.db.get(userId);
-    return user;
-  },
-});
-
-/**
- * Get user by Clerk ID
- */
-export const getUserByClerkId = query({
-  args: {
-    clerkUserId: v.string(),
-  },
-  handler: async (ctx: any, args: any) => {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_clerk_user_id", (q: any) =>
-        q.eq("clerkUserId", args.clerkUserId)
-      )
-      .first();
-
     return user;
   },
 });

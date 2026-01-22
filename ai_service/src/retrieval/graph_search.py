@@ -3,14 +3,13 @@ Graph-based search retrieval using Neo4j graph traversal.
 Leverages entity relationships for contextual retrieval.
 """
 
-from typing import Optional, Any
-from dataclasses import dataclass, field
 import logging
+from dataclasses import dataclass, field
+from typing import Optional
 
-from ..knowledge_graph.neo4j_client import Neo4jClient, neo4j_client
-from ..knowledge_graph.models import ContentChunk, Entity, GraphQueryResult
 from ..config.settings import settings
-
+from ..knowledge_graph.models import ContentChunk, Entity, GraphQueryResult
+from ..knowledge_graph.neo4j_client import Neo4jClient, neo4j_client
 
 logger = logging.getLogger(__name__)
 

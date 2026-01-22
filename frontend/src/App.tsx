@@ -1,5 +1,6 @@
 import * as React from "react"
 import { Routes, Route, Navigate, useNavigate, useParams } from "react-router-dom"
+import { useAuthActions } from "@convex-dev/auth/react"
 import { MainLayout } from "@/components/Layout/MainLayout"
 import { Dashboard } from "@/components/Dashboard"
 import { KnowledgeBase } from "@/components/KnowledgeBase"
@@ -18,13 +19,14 @@ import { useAuth } from "@/providers/AuthProvider"
 import { useUserDocuments, useWorkspaceStats } from "@/hooks/useAPI"
 
 /**
- * ROOT APP COMPONENT - Integrated with AI Service API and React Router
+ * ROOT APP COMPONENT - Integrated with Convex Auth
  */
 export function App() {
   const [isInitializing, setIsInitializing] = React.useState(true)
   const [backendStatus, setBackendStatus] = React.useState<"checking" | "online" | "offline">("checking")
 
-  const { userId, isAuthenticated, isLoading: authLoading, login, logout } = useAuth()
+  const { userId, isAuthenticated, isLoading: authLoading } = useAuth()
+  const { signOut } = useAuthActions()
   const navigate = useNavigate()
   
   // Fetch user documents if authenticated
@@ -56,12 +58,8 @@ export function App() {
     checkBackend()
   }, [])
 
-  const handleLogin = async (email: string, name: string) => {
-    await login(email, name)
-  }
-
-  const handleLogout = () => {
-    logout()
+  const handleLogout = async () => {
+    await signOut()
     navigate("/")
   }
 
@@ -125,13 +123,7 @@ export function App() {
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/accept-invite" element={<AcceptInvitation />} />
-        <Route path="/auth" element={
-          <AuthPage 
-            mode="login"
-            onSwitch={() => {}} 
-            onSuccess={handleLogin}
-          />
-        } />
+        <Route path="/auth" element={<AuthPage />} />
         <Route path="*" element={<Navigate to="/auth" replace />} />
       </Routes>
     )

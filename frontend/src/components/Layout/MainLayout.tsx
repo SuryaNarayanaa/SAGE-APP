@@ -1,9 +1,10 @@
 import * as React from "react"
 import { Sidebar } from "./Sidebar"
-import { Search, Bell, Moon, Sun, Plus } from "lucide-react"
+import { Search, Moon, Sun, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useLocation, useNavigate } from "react-router-dom"
+import { NotificationBell } from "@/components/Notifications"
 
 interface MainLayoutProps {
   children: React.ReactNode
@@ -94,10 +95,7 @@ export function MainLayout({ children }: MainLayoutProps) {
             
             <div className="h-4 w-px bg-border/60 mx-1" />
 
-            <Button variant="ghost" size="icon" className="h-8 w-8 relative text-muted-foreground hover:text-foreground">
-              <Bell className="w-4 h-4" />
-              <span className="absolute top-2 right-2.5 w-1.5 h-1.5 bg-primary rounded-full border border-background" />
-            </Button>
+            <NotificationBell />
             
             <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" onClick={toggleTheme}>
               {theme === "light" ? (

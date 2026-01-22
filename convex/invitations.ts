@@ -64,7 +64,7 @@ export const sendInvitation = mutation({
     // Check if user is already a member
     const existingUser = await ctx.db
       .query("users")
-      .withIndex("by_email", (q) => q.eq("email", args.email))
+      .withIndex("email", (q) => q.eq("email", args.email))
       .first();
 
     if (existingUser && existingUser.workspaceId === args.workspaceId) {

@@ -5,7 +5,6 @@ Defines system prompts and user prompt formats.
 
 from typing import Optional
 
-
 # System prompt for RAG answer generation
 RAG_SYSTEM_PROMPT = """You are SAGE, a knowledgeable AI assistant that answers questions based on provided context.
 

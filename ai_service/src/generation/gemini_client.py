@@ -4,14 +4,13 @@ Provides async interface for Google Gemini API inference.
 """
 
 import asyncio
-from typing import Optional, AsyncIterator
 import logging
+from typing import AsyncIterator, Optional
 
 import google.generativeai as genai
 from google.generativeai.types import GenerateContentResponse
 
 from ..config.settings import settings
-
 
 logger = logging.getLogger(__name__)
 

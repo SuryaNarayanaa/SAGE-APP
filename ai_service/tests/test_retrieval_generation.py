@@ -2,12 +2,13 @@
 Unit tests for retrieval and generation modules.
 """
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from src.retrieval.hybrid_retriever import HybridRetriever, RetrievalSource
+import pytest
+
 from src.generation.synthesizer import AnswerSynthesizer
 from src.knowledge_graph.models import ContentChunk
+from src.retrieval.hybrid_retriever import HybridRetriever, RetrievalSource
 
 
 class TestHybridRetriever:

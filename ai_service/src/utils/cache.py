@@ -4,14 +4,13 @@ Supports both in-memory and Redis-based caching.
 """
 
 import asyncio
-from typing import Optional, Any, TypeVar, Generic
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from collections import OrderedDict
 import hashlib
 import json
 import logging
-import pickle
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Generic, Optional, TypeVar
 
 logger = logging.getLogger(__name__)
 

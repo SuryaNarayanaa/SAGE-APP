@@ -2,9 +2,10 @@
 Unit tests for the resilience utilities (retry, circuit breaker).
 """
 
-import pytest
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
+
+import pytest
 
 
 class TestRetryConfig:
@@ -47,7 +48,7 @@ class TestRetryAsync:
     @pytest.mark.asyncio
     async def test_success_first_attempt(self):
         """Test successful function on first attempt."""
-        from src.utils.resilience import retry_async, RetryConfig
+        from src.utils.resilience import RetryConfig, retry_async
 
         mock_func = AsyncMock(return_value="success")
 
@@ -59,7 +60,7 @@ class TestRetryAsync:
     @pytest.mark.asyncio
     async def test_success_after_retries(self):
         """Test function succeeds after some retries."""
-        from src.utils.resilience import retry_async, RetryConfig
+        from src.utils.resilience import RetryConfig, retry_async
 
         call_count = 0
 
@@ -79,7 +80,7 @@ class TestRetryAsync:
     @pytest.mark.asyncio
     async def test_all_retries_fail(self):
         """Test that exception is raised after all retries fail."""
-        from src.utils.resilience import retry_async, RetryConfig
+        from src.utils.resilience import RetryConfig, retry_async
 
         async def always_fails():
             raise ValueError("Always fails")
@@ -92,7 +93,7 @@ class TestRetryAsync:
     @pytest.mark.asyncio
     async def test_fatal_exception_not_retried(self):
         """Test that fatal exceptions are not retried."""
-        from src.utils.resilience import retry_async, RetryConfig
+        from src.utils.resilience import RetryConfig, retry_async
 
         call_count = 0
 
@@ -115,7 +116,7 @@ class TestRetryAsync:
     @pytest.mark.asyncio
     async def test_on_retry_callback(self):
         """Test on_retry callback is called."""
-        from src.utils.resilience import retry_async, RetryConfig
+        from src.utils.resilience import RetryConfig, retry_async
 
         retries = []
 
@@ -172,7 +173,7 @@ class TestCircuitBreaker:
     @pytest.mark.asyncio
     async def test_opens_after_failures(self, circuit):
         """Test circuit opens after threshold failures."""
-        from src.utils.resilience import CircuitState, CircuitOpenError
+        from src.utils.resilience import CircuitOpenError, CircuitState
 
         async def failing_func():
             raise RuntimeError("Service unavailable")

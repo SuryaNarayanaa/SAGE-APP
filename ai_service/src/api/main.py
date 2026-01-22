@@ -7,8 +7,7 @@ knowledge graph operations, conversation management, and more.
 """
 
 import asyncio
-import logging
-import sys
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -17,12 +16,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
 
+# Import structured logging and observability
+from ..config.logging import get_logger, setup_logging
 from ..config.settings import settings
 from ..ingestion.orchestrator import IngestionOrchestrator
 from ..knowledge_graph.neo4j_client import neo4j_client
+from ..middleware.observability import (
+    AuditLogMiddleware,
+    ObservabilityMiddleware,
+    SecurityHeadersMiddleware,
+)
 from ..middleware.rate_limit import (
     RateLimitMiddleware,
-    RequestLoggingMiddleware,
     RequestValidationMiddleware,
     rate_limiter,
 )
@@ -30,6 +35,7 @@ from ..services.convex_client import ConvexClient
 from ..utils.cache import cache_manager
 from .dependencies import init_dependencies
 from .routes.batch import router as batch_router
+from .routes.gdpr import router as gdpr_router
 from .routes.graph import router as graph_router
 
 # Import all routers
@@ -38,13 +44,14 @@ from .routes.llm import router as llm_router
 from .routes.notifications import router as notifications_router
 from .routes.query import router as query_router
 
-# Configure structured logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)],
+# Configure structured logging (JSON in production, text in development)
+setup_logging(
+    level="DEBUG" if settings.api_debug else "INFO",
+    format_type="text" if settings.api_debug else "json",
+    include_traceback=True,
+    redact_sensitive=True,
 )
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 async def check_ollama_connection() -> bool:
@@ -67,7 +74,7 @@ async def check_llm_providers() -> dict:
         return {"gemini": {"available": False}, "ollama": {"available": False}, "primary": None}
 
 
-async def preload_models():
+async def preload_models() -> None:
     """Preload models for faster cold starts."""
     try:
         logger.info("Preloading embedding model...")
@@ -80,7 +87,7 @@ async def preload_models():
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager."""
     # ==================== STARTUP ====================
     logger.info("=" * 50)
@@ -213,11 +220,18 @@ Instrumentator().instrument(app).expose(app)
 
 # ==================== MIDDLEWARE ====================
 
+# Security headers (first in response processing, last in middleware stack order)
+app.add_middleware(SecurityHeadersMiddleware)
+
+# Audit logging for sensitive operations
+app.add_middleware(AuditLogMiddleware)
+
 # Request validation
 app.add_middleware(RequestValidationMiddleware)
 
-# Request logging
-app.add_middleware(RequestLoggingMiddleware)
+# Observability (request ID, structured logging, metrics)
+# Replaces basic RequestLoggingMiddleware with production-grade observability
+app.add_middleware(ObservabilityMiddleware)
 
 # Rate limiting
 app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
@@ -238,7 +252,7 @@ app.add_middleware(
 
 
 @app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception):
+async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Global exception handler for unhandled errors."""
     logger.exception(f"Unhandled error: {exc}")
     return JSONResponse(
@@ -258,6 +272,7 @@ app.include_router(graph_router)
 app.include_router(batch_router)
 app.include_router(notifications_router)
 app.include_router(llm_router)
+app.include_router(gdpr_router)
 
 
 # ==================== CORE ENDPOINTS ====================
@@ -505,7 +520,7 @@ async def clear_cache() -> dict[str, str]:
     return {"message": "All caches cleared"}
 
 
-@app.post("/maintenance/cleanup", tags=["system"])
+@app.post("/maintenance/cleanup", tags=["system"], response_model=None)
 async def cleanup_orphaned_data() -> dict[str, Any] | JSONResponse:
     """
     Clean up orphaned data in the knowledge graph.
@@ -532,7 +547,7 @@ async def cleanup_orphaned_data() -> dict[str, Any] | JSONResponse:
         )
 
 
-@app.get("/maintenance/consistency", tags=["system"])
+@app.get("/maintenance/consistency", tags=["system"], response_model=None)
 async def check_data_consistency() -> dict[str, Any] | JSONResponse:
     """
     Check data consistency in the knowledge graph.

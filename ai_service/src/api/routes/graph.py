@@ -3,16 +3,16 @@ Graph visualization API routes for the frontend graph viewer.
 Provides data for react-force-graph visualization.
 """
 
-from typing import Optional, List
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field, ConfigDict
 import logging
+from typing import Any, List, Optional
 
-from ...knowledge_graph.neo4j_client import neo4j_client
-from ...knowledge_graph.models import EntityType
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
 from ...knowledge_graph.entity_extractor import entity_extractor
 from ...knowledge_graph.graph_builder import graph_builder
-
+from ...knowledge_graph.models import EntityType
+from ...knowledge_graph.neo4j_client import neo4j_client
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/graph", tags=["graph"])
@@ -433,7 +433,7 @@ async def get_entity_graph(
                         nodes.append(
                             GraphNode(
                                 id=related["id"],
-                                label=f"Chunk",
+                                label="Chunk",
                                 type="chunk",
                                 size=0.5,
                                 color=ENTITY_COLORS[EntityType.CHUNK],
@@ -591,7 +591,7 @@ async def search_graph(
 
 
 @router.get("/stats")
-async def get_graph_stats():
+async def get_graph_stats() -> dict[str, Any]:
     """
     Get overall knowledge graph statistics.
     """
@@ -784,4 +784,103 @@ async def get_full_graph(
 
     except Exception as e:
         logger.exception(f"Full graph query failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class EntityRelationship(BaseModel):
+    """Entity-to-entity relationship for visualization."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    source_id: str = Field(..., alias="sourceId")
+    source_name: str = Field(..., alias="sourceName")
+    source_type: str = Field(..., alias="sourceType")
+    relation_type: str = Field(..., alias="relationType")
+    description: Optional[str] = None
+    confidence: float = 1.0
+    target_id: str = Field(..., alias="targetId")
+    target_name: str = Field(..., alias="targetName")
+    target_type: str = Field(..., alias="targetType")
+
+
+class EntityRelationshipsResponse(BaseModel):
+    """Response containing entity relationships."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    relationships: List[EntityRelationship]
+    total_count: int = Field(..., alias="totalCount")
+
+
+@router.get("/document/{document_id}/relationships", response_model=EntityRelationshipsResponse)
+async def get_document_entity_relationships(
+    document_id: str,
+    relation_types: Optional[List[str]] = Query(
+        None, alias="relationTypes", description="Filter by relationship types"
+    ),
+    limit: int = Query(100, ge=1, le=500, description="Maximum relationships to return"),
+):
+    """
+    Get entity-to-entity relationships for a document.
+
+    Returns relationships between entities extracted from the document,
+    useful for understanding connections and building knowledge graphs.
+    """
+    try:
+        relationships_data = await neo4j_client.get_entity_relationships(
+            document_id=document_id,
+            relation_types=relation_types,
+            limit=limit,
+        )
+
+        relationships = [
+            EntityRelationship(
+                source_id=r["source_id"],
+                source_name=r["source_name"],
+                source_type=r["source_type"],
+                relation_type=r["relation_type"],
+                description=r.get("description"),
+                confidence=r.get("confidence", 1.0),
+                target_id=r["target_id"],
+                target_name=r["target_name"],
+                target_type=r["target_type"],
+            )
+            for r in relationships_data
+        ]
+
+        return EntityRelationshipsResponse(
+            relationships=relationships,
+            total_count=len(relationships),
+        )
+
+    except Exception as e:
+        logger.exception(f"Failed to get entity relationships: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/document/{document_id}/visualization")
+async def get_document_visualization(
+    document_id: str,
+    include_chunks: bool = Query(False, alias="includeChunks", description="Include chunk nodes"),
+    max_entities: int = Query(
+        100, alias="maxEntities", ge=10, le=500, description="Maximum entities"
+    ),
+):
+    """
+    Get optimized graph visualization data for a document.
+
+    Returns nodes and edges in a format suitable for react-force-graph
+    or similar visualization libraries. Includes entity-to-entity relationships.
+    """
+    try:
+        graph_data = await neo4j_client.get_document_graph(
+            document_id=document_id,
+            include_chunks=include_chunks,
+            max_entities=max_entities,
+        )
+
+        return graph_data
+
+    except Exception as e:
+        logger.exception(f"Failed to get document visualization: {e}")
         raise HTTPException(status_code=500, detail=str(e))

@@ -5,16 +5,14 @@ Uses unified LLM client (Gemini primary, Ollama fallback).
 """
 
 import asyncio
-from typing import Optional
-import logging
-import json
-import re
 import hashlib
+import json
+import logging
+import re
+from typing import Optional
 
-from ..config.settings import settings
 from ..generation.llm_client import LLMClient, llm_client
-from .models import Entity, Triple, EntityType, RelationType
-
+from .models import Entity, EntityType, Triple
 
 logger = logging.getLogger(__name__)
 

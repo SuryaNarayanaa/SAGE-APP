@@ -1,12 +1,12 @@
 /**
  * Convex Client Provider for SAGE
- * Provides Convex client for real-time sync features
+ * Provides Convex client with built-in authentication support
  * 
- * NOTE: Convex is OPTIONAL. The app works fully with just the AI Service backend.
- * Convex adds real-time sync, but all core features work without it.
+ * Uses @convex-dev/auth for authentication
  */
 
-import { ConvexProvider, ConvexReactClient } from "convex/react";
+import { ConvexAuthProvider } from "@convex-dev/auth/react";
+import { ConvexReactClient } from "convex/react";
 import type { ReactNode } from "react";
 
 // Get Convex URL from environment variable
@@ -34,8 +34,8 @@ const convex = new ConvexReactClient(
 );
 
 export function ConvexClientProvider({ children }: { children: ReactNode }) {
-  // If Convex is not configured, still wrap children but client won't function
-  return <ConvexProvider client={convex}>{children}</ConvexProvider>;
+  // Use ConvexAuthProvider which includes authentication support
+  return <ConvexAuthProvider client={convex}>{children}</ConvexAuthProvider>;
 }
 
 // Export for direct access - check if configured before using

@@ -3,19 +3,18 @@ Hybrid retriever that combines multiple retrieval strategies.
 Merges results from vector, graph, and web search.
 """
 
-from typing import Optional
-from dataclasses import dataclass, field
-import logging
 import asyncio
+import logging
+from dataclasses import dataclass, field
 from enum import Enum
+from typing import Optional
 
-from ..knowledge_graph.models import ContentChunk, Entity
 from ..config.settings import settings
-from .vector_search import VectorSearchRetriever, VectorSearchResult, vector_retriever
-from .graph_search import GraphSearchRetriever, GraphSearchResult, graph_retriever
-from .web_search import WebSearchRetriever, WebSearchResponse, web_retriever
+from ..knowledge_graph.models import Entity
+from .graph_search import GraphSearchRetriever, graph_retriever
 from .query_enhancement import QueryProcessor, query_processor
-
+from .vector_search import VectorSearchRetriever, vector_retriever
+from .web_search import WebSearchRetriever, web_retriever
 
 logger = logging.getLogger(__name__)
 
@@ -83,9 +82,9 @@ class HybridRetriever:
 
     def __init__(
         self,
-        vector_retriever: Optional[VectorSearchRetriever] = None,
-        graph_retriever: Optional[GraphSearchRetriever] = None,
-        web_retriever: Optional[WebSearchRetriever] = None,
+        vector_retriever_arg: Optional[VectorSearchRetriever] = None,
+        graph_retriever_arg: Optional[GraphSearchRetriever] = None,
+        web_retriever_arg: Optional[WebSearchRetriever] = None,
         processor: Optional[QueryProcessor] = None,
         vector_weight: Optional[float] = None,
         graph_weight: Optional[float] = None,
@@ -95,17 +94,17 @@ class HybridRetriever:
         Initialize hybrid retriever.
 
         Args:
-            vector_retriever: Vector search instance
-            graph_retriever: Graph search instance
-            web_retriever: Web search instance
+            vector_retriever_arg: Vector search instance
+            graph_retriever_arg: Graph search instance
+            web_retriever_arg: Web search instance
             processor: Query processor instance
             vector_weight: Weight for vector results
             graph_weight: Weight for graph results
             web_weight: Weight for web results
         """
-        self.vector = vector_retriever or globals()["vector_retriever"]
-        self.graph = graph_retriever or globals()["graph_retriever"]
-        self.web = web_retriever or globals()["web_retriever"]
+        self.vector = vector_retriever_arg or vector_retriever
+        self.graph = graph_retriever_arg or graph_retriever
+        self.web = web_retriever_arg or web_retriever
         self.processor = processor or query_processor
 
         self.vector_weight = vector_weight or settings.hybrid_weight_vector

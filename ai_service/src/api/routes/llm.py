@@ -3,14 +3,14 @@ LLM Configuration API Routes.
 Endpoints for managing LLM providers, user API keys, and model preferences.
 """
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional
 import logging
+from typing import Any, Optional
+
+from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...generation.llm_client import llm_client
-from ...generation.openrouter_client import OpenRouterClient, OPENROUTER_MODELS
-
+from ...generation.openrouter_client import OPENROUTER_MODELS, OpenRouterClient
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class OpenRouterModel(BaseModel):
 
 
 @router.get("/status", response_model=LLMProviderStatus)
-async def get_llm_status():
+async def get_llm_status() -> LLMProviderStatus:
     """
     Get the status of all LLM providers.
 
@@ -100,7 +100,7 @@ async def get_llm_status():
 
 
 @router.get("/models/popular")
-async def get_popular_models():
+async def get_popular_models() -> dict[str, Any]:
     """
     Get list of popular OpenRouter models.
 
@@ -115,7 +115,7 @@ async def get_popular_models():
 
 
 @router.get("/models/all")
-async def get_all_models(api_key: Optional[str] = None):
+async def get_all_models(api_key: Optional[str] = None) -> dict[str, Any]:
     """
     Get all available OpenRouter models.
 
@@ -150,7 +150,7 @@ async def get_all_models(api_key: Optional[str] = None):
 
 
 @router.get("/models/free")
-async def get_free_models(api_key: Optional[str] = None):
+async def get_free_models(api_key: Optional[str] = None) -> dict[str, Any]:
     """
     Get all FREE OpenRouter models.
 
@@ -207,7 +207,7 @@ async def get_free_models(api_key: Optional[str] = None):
 
 
 @router.post("/validate-key", response_model=ValidateKeyResponse)
-async def validate_openrouter_key(request: ValidateKeyRequest):
+async def validate_openrouter_key(request: ValidateKeyRequest) -> ValidateKeyResponse:
     """
     Validate an OpenRouter API key.
 
@@ -229,7 +229,7 @@ async def validate_openrouter_key(request: ValidateKeyRequest):
 
 
 @router.post("/test-generation", response_model=TestGenerationResponse)
-async def test_generation(request: TestGenerationRequest):
+async def test_generation(request: TestGenerationRequest) -> TestGenerationResponse:
     """
     Test generation with a specific OpenRouter API key and model.
 
@@ -261,7 +261,7 @@ async def test_generation(request: TestGenerationRequest):
 
 
 @router.get("/health")
-async def llm_health():
+async def llm_health() -> dict[str, Any]:
     """
     Quick health check for LLM providers.
     """

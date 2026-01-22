@@ -7,22 +7,22 @@ import logging
 import os
 import tempfile
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.settings import settings
 
 # from ...ingestion.orchestrator import orchestrator  # Removed
 from ...ingestion.orchestrator import IngestionOrchestrator
 from ...knowledge_graph.graph_builder import GraphBuilder
-from ...knowledge_graph.neo4j_client import neo4j_client  # Still global for now
+from ...knowledge_graph.neo4j_client import Neo4jClient
 
 # from ...services.convex_client import convex_client # Removed
 from ...services.convex_client import ConvexClient
-from ..dependencies import get_convex_client, get_graph_builder, get_orchestrator
+from ..dependencies import get_convex_client, get_graph_builder, get_neo4j_client, get_orchestrator
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["ingestion"])
@@ -41,6 +41,8 @@ class ProcessRequest(BaseModel):
     callback_url: Optional[str] = Field(
         None, description="Webhook URL for completion callback", alias="callbackUrl"
     )
+    user_id: Optional[str] = Field(None, description="User ID", alias="userId")
+    workspace_id: Optional[str] = Field(None, description="Workspace ID", alias="workspaceId")
 
     class Config:
         populate_by_name = True
@@ -54,6 +56,7 @@ class ProcessURLRequest(BaseModel):
         None, description="Document ID (generated if not provided)", alias="documentId"
     )
     user_id: Optional[str] = Field(None, description="User who owns the document", alias="userId")
+    workspace_id: Optional[str] = Field(None, description="Workspace ID", alias="workspaceId")
 
     class Config:
         populate_by_name = True
@@ -101,11 +104,42 @@ async def process_document(
 
     This endpoint is called by Convex HTTP actions to trigger
     AI processing of uploaded documents.
+
+    Sends real-time progress updates to Convex during processing.
     """
     logger.info(f"Processing document: {request.filename}")
 
+    # Check quotas if workspace_id is provided
+    if request.workspace_id:
+        quota = await convex_client.check_quota(
+            workspace_id=request.workspace_id, resource_type="documents", requested_quantity=1
+        )
+        if not quota.get("allowed", True):
+            await convex_client.update_document_status(
+                request.document_id,
+                "failed",
+                f"Quota exceeded: {quota.get('reason', 'Document limit reached')}",
+            )
+            raise HTTPException(status_code=402, detail=f"Quota exceeded: {quota.get('reason')}")
+
+    # Helper to send progress updates
+    async def update_progress(step: str, progress: int, message: str = "") -> None:
+        """Send progress update to Convex (non-blocking)."""
+        try:
+            await convex_client.update_job_progress(
+                document_id=request.document_id,
+                step=step,
+                progress=progress,
+                message=message,
+            )
+        except Exception as e:
+            logger.debug(f"Progress update failed (non-critical): {e}")
+
     try:
         temp_path = None
+
+        # Step 1: Download file (0-15%)
+        await update_progress("processing", 5, "Downloading file...")
 
         # Download file from URL if provided
         if request.file_url:
@@ -116,7 +150,23 @@ async def process_document(
                 # Check file size before saving
                 file_size = len(response.content)
                 max_size = settings.max_file_size_mb * 1024 * 1024  # Convert MB to bytes
+
+                # Check storage quota if workspace_id provided
+                if request.workspace_id:
+                    storage_quota = await convex_client.check_quota(
+                        workspace_id=request.workspace_id,
+                        resource_type="storage",
+                        requested_quantity=file_size,
+                    )
+                    if not storage_quota.get("allowed", True):
+                        await update_progress("processing", 0, "Storage quota exceeded")
+                        raise HTTPException(
+                            status_code=402,
+                            detail=f"Storage quota exceeded: {storage_quota.get('reason')}",
+                        )
+
                 if file_size > max_size:
+                    await update_progress("processing", 0, "File too large")
                     raise HTTPException(
                         status_code=413,
                         detail=(
@@ -138,6 +188,8 @@ async def process_document(
             if temp_path_result:
                 temp_path = str(temp_path_result)
 
+        await update_progress("processing", 15, "File downloaded")
+
         if not temp_path:
             return ProcessResponse(
                 success=True,
@@ -148,23 +200,35 @@ async def process_document(
             )
 
         try:
-            # Parse the file
+            # Step 2: Parse the file (15-40%)
+            await update_progress("processing", 20, "Parsing document...")
             result = await orchestrator.process(temp_path)
+            await update_progress("processing", 40, "Document parsed")
 
             if not result.success:
+                await update_progress("processing", 0, f"Parsing failed: {result.error}")
                 # Update Convex with failure
                 await convex_client.update_document_status(
                     request.document_id, "failed", result.error
                 )
                 raise HTTPException(status_code=400, detail=result.error)
 
-            # Build knowledge graph
+            # Step 3: Build knowledge graph (40-90%)
+            await update_progress("processing", 45, "Chunking text...")
+            await update_progress("processing", 55, "Generating embeddings...")
+            await update_progress("processing", 70, "Extracting entities...")
+
             document = await graph_builder.build_from_parser_result(
                 result=result,
                 document_id=request.document_id,
                 filename=request.filename,
                 file_type=request.file_type,
             )
+
+            await update_progress("processing", 90, "Building knowledge graph...")
+
+            # Step 4: Finalize (90-100%)
+            await update_progress("processing", 95, "Finalizing...")
 
             # Update Convex with success
             await convex_client.update_document_status(
@@ -176,6 +240,8 @@ async def process_document(
                 },
             )
 
+            await update_progress("processing", 100, "Complete")
+
             return ProcessResponse(
                 success=True,
                 document_id=request.document_id,
@@ -185,6 +251,44 @@ async def process_document(
             )
 
         finally:
+            # Track usage
+            if request.workspace_id and request.user_id:
+                # Track document processing
+                file_size = (
+                    os.path.getsize(temp_path) if temp_path and os.path.exists(temp_path) else 0
+                )
+                background_tasks.add_task(
+                    convex_client.track_usage,
+                    user_id=request.user_id,
+                    workspace_id=request.workspace_id,
+                    resource_type="documents",
+                    action="process",
+                    quantity=1,
+                    metadata={"documentId": request.document_id, "fileSize": file_size},
+                )
+
+                # Track storage usage
+                if file_size > 0:
+                    background_tasks.add_task(
+                        convex_client.track_usage,
+                        user_id=request.user_id,
+                        workspace_id=request.workspace_id,
+                        resource_type="storage",
+                        action="store",
+                        quantity=file_size,
+                        metadata={"documentId": request.document_id},
+                    )
+
+                # Track API call
+                background_tasks.add_task(
+                    convex_client.track_usage,
+                    user_id=request.user_id,
+                    workspace_id=request.workspace_id,
+                    resource_type="api_calls",
+                    action="process_document",
+                    quantity=1,
+                )
+
             # Clean up temp file
             if temp_path and os.path.exists(temp_path):
                 os.unlink(temp_path)
@@ -193,6 +297,7 @@ async def process_document(
         raise
     except Exception as e:
         logger.exception(f"Processing failed: {e}")
+        await update_progress("processing", 0, f"Error: {str(e)[:50]}")
         # Update Convex with failure
         try:
             await convex_client.update_document_status(request.document_id, "failed", str(e))
@@ -326,7 +431,10 @@ async def process_file(
 
 
 @router.get("/status/{document_id}")
-async def get_processing_status(document_id: str):
+async def get_processing_status(
+    document_id: str,
+    neo4j_client: Neo4jClient = Depends(get_neo4j_client),
+) -> dict[str, Any]:
     """Get the processing status of a document."""
     try:
         document = await neo4j_client.get_document(document_id)
@@ -352,7 +460,11 @@ async def get_processing_status(document_id: str):
 
 
 @router.get("/document/{document_id}/chunks")
-async def get_document_chunks(document_id: str, limit: int = 100):
+async def get_document_chunks(
+    document_id: str,
+    limit: int = 100,
+    neo4j_client: Neo4jClient = Depends(get_neo4j_client),
+) -> list[dict[str, Any]]:
     """Get all chunks for a document."""
     try:
         chunks = await neo4j_client.get_chunks_by_document(document_id)
@@ -375,7 +487,11 @@ async def get_document_chunks(document_id: str, limit: int = 100):
 
 
 @router.get("/documents")
-async def get_documents(user_id: Optional[str] = None, limit: int = 50):
+async def get_documents(
+    user_id: Optional[str] = None,
+    limit: int = 50,
+    neo4j_client: Neo4jClient = Depends(get_neo4j_client),
+) -> list[dict[str, Any]]:
     """Get all documents from the knowledge graph."""
     try:
         documents = await neo4j_client.get_all_documents(user_id=user_id, limit=limit)
@@ -404,7 +520,8 @@ async def get_documents(user_id: Optional[str] = None, limit: int = 50):
 async def delete_document(
     document_id: str,
     convex_client: ConvexClient = Depends(get_convex_client),
-):
+    neo4j_client: Neo4jClient = Depends(get_neo4j_client),
+) -> dict[str, Any]:
     """Delete a document and all its associated data from Neo4j and Convex."""
     try:
         # First, get the document to find its convex_document_id
@@ -443,7 +560,8 @@ async def delete_document(
 async def delete_documents_batch(
     request: BatchDeleteRequest,
     convex_client: ConvexClient = Depends(get_convex_client),
-):
+    neo4j_client: Neo4jClient = Depends(get_neo4j_client),
+) -> dict[str, Any]:
     """Delete multiple documents and their associated data from Neo4j and Convex."""
     try:
         # First, get all documents to find their convex_document_ids
@@ -487,7 +605,10 @@ class WebhookDeleteRequest(BaseModel):
 
 
 @router.post("/webhook/delete")
-async def webhook_delete_document(request: WebhookDeleteRequest):
+async def webhook_delete_document(
+    request: WebhookDeleteRequest,
+    neo4j_client: Neo4jClient = Depends(get_neo4j_client),
+) -> dict[str, Any]:
     """
     Webhook endpoint for Convex to notify when a document is deleted.
 
@@ -535,7 +656,10 @@ class BatchWebhookDeleteRequest(BaseModel):
 
 
 @router.post("/webhook/batch-delete")
-async def webhook_batch_delete_documents(request: BatchWebhookDeleteRequest):
+async def webhook_batch_delete_documents(
+    request: BatchWebhookDeleteRequest,
+    neo4j_client: Neo4jClient = Depends(get_neo4j_client),
+) -> dict[str, Any]:
     """
     Webhook endpoint for Convex to notify when multiple documents are deleted.
 

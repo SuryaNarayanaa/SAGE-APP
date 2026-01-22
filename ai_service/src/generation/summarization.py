@@ -4,13 +4,11 @@ Provides both extractive and abstractive summarization.
 """
 
 import asyncio
-from typing import Optional
-from dataclasses import dataclass
 import logging
+from dataclasses import dataclass
 
-from .llm_client import LLMClient, llm_client
 from ..processing.chunking import Chunk
-
+from .llm_client import LLMClient, llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -235,8 +233,8 @@ class DocumentSummarizer:
             response = await self.llm.generate(prompt, temperature=0.1)
 
             # Parse JSON array
-            import re
             import json
+            import re
 
             match = re.search(r"\[.*?\]", response.content, re.DOTALL)
             if match:

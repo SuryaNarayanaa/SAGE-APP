@@ -4,15 +4,15 @@ Provides API protection and observability.
 """
 
 import asyncio
-from typing import Optional, Callable
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from collections import defaultdict
-import time
 import logging
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime
 from functools import wraps
+from typing import Callable, Optional
 
-from fastapi import Request, Response, HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 

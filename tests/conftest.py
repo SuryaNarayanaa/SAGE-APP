@@ -63,7 +63,6 @@ sys.modules["google.generativeai.types"] = google_generativeai_types_mock
 sys.modules["google.genai"] = MockModule()
 sys.modules["prometheus_fastapi_instrumentator"] = MockModule()
 sys.modules["camelot"] = MockModule()
-sys.modules["httpx"] = MockModule()
 sys.modules["torch"] = MockModule()
 sys.modules["genai"] = MockModule()
 sys.modules["pandas"] = MockModule()

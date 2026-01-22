@@ -27,6 +27,7 @@ dependencies = [
     
     # Audio/Video
     "openai-whisper>=20231117",
+    "numba>=0.57.0",
     "moviepy>=1.0",
     "yt-dlp>=2024.1",
     "pydub>=0.25",

@@ -2,13 +2,11 @@
 WebSocket routes for real-time notifications and job progress.
 """
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from typing import Optional
 import logging
-import asyncio
-import json
 
-from src.services.job_manager import job_manager, Job
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from src.services.job_manager import Job, job_manager
 
 logger = logging.getLogger(__name__)
 

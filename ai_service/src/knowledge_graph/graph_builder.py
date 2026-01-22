@@ -4,7 +4,7 @@ Coordinates entity extraction, chunk storage, and relationship creation.
 """
 
 import logging
-from typing import Optional
+from typing import cast
 
 from ..config.settings import settings
 from ..ingestion.connectors.base import ParserResult
@@ -25,6 +25,7 @@ from .models import (
     Triple,
 )
 from .neo4j_client import Neo4jClient, neo4j_client
+from .relationship_extractor import RelationshipExtractor, relationship_extractor
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ class GraphBuilder:
         chunker: TextChunker | SemanticChunker | None = None,
         embedder: EmbeddingGenerator | None = None,
         extractor: EntityExtractor | None = None,
+        rel_extractor: RelationshipExtractor | None = None,
         chunking_strategy: ChunkingStrategy = ChunkingStrategy.PARAGRAPH,
     ) -> None:
         """
@@ -76,12 +78,14 @@ class GraphBuilder:
             chunker: Text chunker instance. Defaults based on chunking_strategy.
             embedder: Embedding generator instance. Defaults to module singleton.
             extractor: Entity extractor instance. Defaults to module singleton.
+            rel_extractor: Relationship extractor instance. Defaults to module singleton.
             chunking_strategy: Strategy for text chunking (paragraph, semantic, fixed).
         """
         self.neo4j = neo4j or neo4j_client
         self.chunker = chunker or get_chunker(chunking_strategy)
         self.embedder = embedder or embedding_generator
         self.extractor = extractor or entity_extractor
+        self.rel_extractor = rel_extractor or relationship_extractor
         self.chunking_strategy = chunking_strategy
 
     async def build_from_parser_result(
@@ -157,12 +161,12 @@ class GraphBuilder:
         try:
             # Process content into chunks
             all_chunks = []
-            use_semantic = self.chunking_strategy == ChunkingStrategy.SEMANTIC
 
             for content in result.contents:
                 # Use async chunking for semantic, sync for others
-                if use_semantic and hasattr(self.chunker, "chunk_text"):
-                    chunks = await self.chunker.chunk_text(
+                if isinstance(self.chunker, SemanticChunker):
+                    sem_chunker = cast(SemanticChunker, self.chunker)
+                    chunks = await sem_chunker.chunk_text(
                         text=content.content,
                         source_id=content.source_path,
                         document_id=document_id,
@@ -212,6 +216,7 @@ class GraphBuilder:
 
             # Extract entities if enabled
             entity_count = 0
+            relationship_count = 0
             if extract_entities:
                 texts = [chunk.content for chunk in content_chunks]
                 entities, triples = await self.extractor.extract_entities_batch(
@@ -232,14 +237,38 @@ class GraphBuilder:
                     if entity_chunk_links:
                         await self.neo4j.link_entities_to_chunks_batch(entity_chunk_links)
 
-                    # Create relationships from triples in batch
+                    # Create relationships from triples in batch (basic extraction)
                     relationships = []
                     for triple in triples:
                         rel = self._create_relationship_from_triple_sync(triple, entities)
                         if rel:
                             relationships.append(rel)
+
+                    # Enhanced relationship extraction using RelationshipExtractor
+                    # This provides more nuanced relationship detection
+                    if len(entities) >= 2:
+                        enhanced_relationships = (
+                            await self.rel_extractor.extract_relationships_batch(
+                                texts=texts,
+                                entities=entities,
+                                source_document_id=document_id,
+                            )
+                        )
+
+                        # Merge with existing relationships, avoiding duplicates
+                        existing_pairs = {
+                            (r.source_id, r.target_id, r.relation_type.value) for r in relationships
+                        }
+                        for rel in enhanced_relationships:
+                            key = (rel.source_id, rel.target_id, rel.relation_type.value)
+                            if key not in existing_pairs:
+                                relationships.append(rel)
+                                existing_pairs.add(key)
+
                     if relationships:
                         await self.neo4j.create_relationships_batch(relationships)
+                        relationship_count = len(relationships)
+                        logger.info(f"Created {relationship_count} entity relationships")
 
             # Update document status
             await self.neo4j.update_document_status(
@@ -268,8 +297,8 @@ class GraphBuilder:
                 logger.error(f"Rollback failed for document {document_id}: {rollback_error}")
                 try:
                     await self.neo4j.update_document_status(document_id, status="failed")
-                except Exception:
-                    pass  # Document may not exist if creation itself failed
+                except Exception as status_error:
+                    logger.debug(f"Could not update status for {document_id}: {status_error}")
             raise
 
     async def build_from_existing_document(
@@ -384,7 +413,7 @@ class GraphBuilder:
 
     def _create_relationship_from_triple_sync(
         self, triple: Triple, entities: list[Entity]
-    ) -> Optional[Relationship]:
+    ) -> Relationship | None:
         """
         Create a Relationship object from a triple (without saving to DB).
 

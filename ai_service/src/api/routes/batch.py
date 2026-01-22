@@ -3,17 +3,17 @@ Batch processing and chat API routes.
 Handles bulk operations and conversation management.
 """
 
-from typing import Optional, List
-from fastapi import APIRouter, HTTPException, BackgroundTasks
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ConfigDict
-import logging
 import json
+import logging
+from typing import Any, List, Optional
 
+from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from ...generation.conversation import conversation_manager
 from ...services.job_manager import job_manager
 from ...services.pipeline import pipeline
-from ...generation.conversation import conversation_manager
-
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/batch", tags=["batch"])
@@ -58,7 +58,7 @@ class BatchResponse(BaseModel):
 
 
 @router.post("/process", response_model=BatchResponse)
-async def batch_process(request: BatchRequest, background_tasks: BackgroundTasks):
+async def batch_process(request: BatchRequest, background_tasks: BackgroundTasks) -> BatchResponse:
     """
     Process multiple documents in batch.
 
@@ -108,7 +108,7 @@ async def batch_process(request: BatchRequest, background_tasks: BackgroundTasks
 
 
 @router.get("/status")
-async def get_batch_status(job_ids: str):
+async def get_batch_status(job_ids: str) -> dict[str, Any]:
     """
     Get status for multiple jobs.
 
@@ -165,7 +165,7 @@ class ConversationResponse(BaseModel):
 
 
 @chat_router.post("/conversations", response_model=ConversationResponse)
-async def create_conversation(request: CreateConversationRequest):
+async def create_conversation(request: CreateConversationRequest) -> ConversationResponse:
     """Create a new conversation session."""
     conversation = await conversation_manager.create_conversation(
         user_id=request.user_id, document_ids=request.document_ids, title=request.title
@@ -180,7 +180,7 @@ async def create_conversation(request: CreateConversationRequest):
 
 
 @chat_router.get("/conversations/{conversation_id}")
-async def get_conversation(conversation_id: str):
+async def get_conversation(conversation_id: str) -> dict[str, Any]:
     """Get a conversation by ID."""
     conversation = await conversation_manager.get_conversation(conversation_id)
 
@@ -191,7 +191,7 @@ async def get_conversation(conversation_id: str):
 
 
 @chat_router.post("/conversations/{conversation_id}/messages")
-async def send_message(conversation_id: str, request: ChatMessage):
+async def send_message(conversation_id: str, request: ChatMessage) -> dict[str, Any]:
     """
     Send a message and get a response.
 
@@ -215,7 +215,7 @@ async def send_message(conversation_id: str, request: ChatMessage):
 
 
 @chat_router.post("/conversations/{conversation_id}/messages/stream")
-async def send_message_stream(conversation_id: str, request: ChatMessage):
+async def send_message_stream(conversation_id: str, request: ChatMessage) -> StreamingResponse:
     """
     Send a message with streaming response.
 
@@ -244,7 +244,7 @@ async def send_message_stream(conversation_id: str, request: ChatMessage):
 
 
 @chat_router.delete("/conversations/{conversation_id}")
-async def delete_conversation(conversation_id: str):
+async def delete_conversation(conversation_id: str) -> dict[str, str]:
     """Delete a conversation."""
     success = await conversation_manager.delete_conversation(conversation_id)
 
@@ -255,7 +255,7 @@ async def delete_conversation(conversation_id: str):
 
 
 @chat_router.get("/conversations/user/{user_id}")
-async def get_user_conversations(user_id: str):
+async def get_user_conversations(user_id: str) -> dict[str, Any]:
     """Get all conversations for a user."""
     conversations = await conversation_manager.get_user_conversations(user_id)
 

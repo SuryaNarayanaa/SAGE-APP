@@ -4,16 +4,14 @@ Provides async interface for OpenRouter API inference with support for multiple 
 Includes vision OCR capability using free vision models for PDF/image text extraction.
 """
 
-import asyncio
 import base64
-from pathlib import Path
-from typing import Optional, AsyncIterator
 import logging
+from pathlib import Path
+from typing import AsyncIterator, Optional
 
 import httpx
 
 from ..config.settings import settings
-
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +297,7 @@ class OpenRouterClient:
             Extracted text from the image
         """
         vision_model = model or settings.openrouter_vision_model
-        
+
         # Default OCR prompt
         if prompt is None:
             prompt = (
@@ -399,8 +397,8 @@ class OpenRouterClient:
         Returns:
             List of dicts with 'page', 'text' for each page
         """
+
         import fitz  # PyMuPDF
-        from io import BytesIO
 
         results = []
         doc = fitz.open(str(pdf_path))
@@ -411,11 +409,11 @@ class OpenRouterClient:
 
             for page_num in range(pages_to_process):
                 page = doc[page_num]
-                
+
                 # Render page to image
                 mat = fitz.Matrix(dpi / 72, dpi / 72)  # Scale for DPI
                 pix = page.get_pixmap(matrix=mat, alpha=False)
-                
+
                 # Convert to PNG bytes
                 img_bytes = pix.tobytes("png")
 

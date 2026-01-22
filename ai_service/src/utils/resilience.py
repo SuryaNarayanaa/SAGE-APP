@@ -4,13 +4,13 @@ Provides resilient execution for external service calls.
 """
 
 import asyncio
-from typing import TypeVar, Callable, Optional, Any
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from enum import Enum
-from functools import wraps
 import logging
 import random
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from functools import wraps
+from typing import Callable, Optional, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +110,7 @@ class CircuitBreaker:
             await self._on_success()
             return result
 
-        except self.config.trip_exceptions as e:
+        except self.config.trip_exceptions:
             await self._on_failure()
             raise
 
@@ -212,8 +212,8 @@ async def retry_async(
                         await on_retry(attempt, e)
                     else:
                         on_retry(attempt, e)
-                except Exception:
-                    pass
+                except Exception as callback_error:
+                    logger.debug(f"Retry callback failed: {callback_error}")
 
             await asyncio.sleep(delay)
 

@@ -237,6 +237,58 @@ export const completeJob = internalMutation({
   },
 });
 
+/**
+ * Internal mutation to update job progress by document ID
+ * Used by the progress webhook to update processing status in real-time
+ */
+export const updateJobProgress = internalMutation({
+  args: {
+    documentId: v.id("documents"),
+    step: v.string(),
+    progress: v.number(),
+    message: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    // Find existing job for this document and step
+    const existingJobs = await ctx.db
+      .query("jobs")
+      .withIndex("by_document_and_type", (q) =>
+        q.eq("documentId", args.documentId).eq("jobType", args.step)
+      )
+      .collect();
+
+    // Get the most recent active job
+    const activeJob = existingJobs.find(
+      (j) => j.status === "running" || j.status === "pending"
+    );
+
+    const now = Date.now();
+
+    if (activeJob) {
+      // Update existing job
+      await ctx.db.patch(activeJob._id, {
+        progress: args.progress,
+        status: args.progress >= 100 ? "completed" : "running",
+        updatedAt: now,
+        result: args.message ? { message: args.message } : activeJob.result,
+      });
+      return activeJob._id;
+    } else {
+      // Create new job for this step
+      const jobId = await ctx.db.insert("jobs", {
+        documentId: args.documentId,
+        jobType: args.step,
+        status: args.progress >= 100 ? "completed" : "running",
+        progress: args.progress,
+        createdAt: now,
+        updatedAt: now,
+        result: args.message ? { message: args.message } : undefined,
+      });
+      return jobId;
+    }
+  },
+});
+
 // ============================================================================
 // INTERNAL QUERY HELPERS
 // ============================================================================

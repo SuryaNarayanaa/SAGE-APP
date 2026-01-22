@@ -149,14 +149,14 @@ def _has_workspace_permission(role: str, required_permission: str) -> bool:
         True if role has the permission
     """
     # Define permission hierarchy
-    ROLE_PERMISSIONS = {
+    role_permissions = {
         "viewer": ["read"],
         "member": ["read", "write"],
         "admin": ["read", "write", "admin"],
         "owner": ["read", "write", "admin", "delete", "transfer"],
     }
 
-    permissions = ROLE_PERMISSIONS.get(role, [])
+    permissions = role_permissions.get(role, [])
     return required_permission in permissions
 
 

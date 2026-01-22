@@ -6,17 +6,16 @@ Handles RAG queries, search operations, and citation retrieval.
 import asyncio
 import json
 import logging
-from typing import List, Optional
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...generation.synthesizer import synthesizer
 from ...knowledge_graph.neo4j_client import neo4j_client
+from ...middleware.usage import track_usage
 from ...retrieval.hybrid_retriever import hybrid_retriever
-
-# from ...services.convex_client import convex_client # Removed
 from ...services.convex_client import ConvexClient
 from ..dependencies import get_convex_client
 
@@ -33,7 +32,9 @@ class QueryRequest(BaseModel):
     query_id: Optional[str] = Field(
         None, alias="queryId", description="Convex Query ID for tracking"
     )
-    document_ids: Optional[List[str]] = Field(
+    user_id: Optional[str] = Field(None, alias="userId")
+    workspace_id: Optional[str] = Field(None, alias="workspaceId")
+    document_ids: Optional[list[str]] = Field(
         None, alias="documentIds", description="Filter to specific documents"
     )
     use_web_search: bool = Field(True, alias="useWebSearch", description="Include web search")
@@ -57,7 +58,9 @@ class NeuralQueryRequest(BaseModel):
     query_id: Optional[str] = Field(
         None, alias="queryId", description="Convex Query ID for tracking"
     )
-    document_ids: Optional[List[str]] = Field(
+    user_id: Optional[str] = Field(None, alias="userId")
+    workspace_id: Optional[str] = Field(None, alias="workspaceId")
+    document_ids: Optional[list[str]] = Field(
         None, alias="documentIds", description="Filter to specific documents"
     )
     expand_query: bool = Field(True, alias="expandQuery", description="Enable query expansion")
@@ -87,7 +90,7 @@ class SearchRequest(BaseModel):
     search_type: str = Field(
         "hybrid", alias="searchType", description="Search type: vector, graph, web, or hybrid"
     )
-    document_ids: Optional[List[str]] = Field(
+    document_ids: Optional[list[str]] = Field(
         None, alias="documentIds", description="Filter to specific documents"
     )
 
@@ -126,7 +129,7 @@ class QueryResponse(BaseModel):
 
     question: str
     answer: str
-    citations: List[CitationResponse]
+    citations: list[CitationResponse]
     confidence: float
     web_answer: Optional[str] = Field(None, alias="webAnswer")
 
@@ -137,13 +140,14 @@ class SearchResultResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     query: str
-    results: List[dict]
+    results: list[dict]
     total_count: int = Field(..., alias="totalCount")
 
 
 @router.post("/ask", response_model=QueryResponse)
 async def ask_question(
     request: QueryRequest,
+    background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
 ):
     """
@@ -152,6 +156,17 @@ async def ask_question(
     Uses hybrid retrieval (vector + graph + web) to find
     relevant context, then generates an answer with LLM.
     """
+    # Check quota
+    if request.workspace_id:
+        quota = await convex_client.check_quota(
+            workspace_id=request.workspace_id, resource_type="queries", requested_quantity=1
+        )
+        if not quota.get("allowed", True):
+            raise HTTPException(
+                status_code=402,
+                detail=f"Quota exceeded: {quota.get('reason', 'Query limit reached')}",
+            )
+
     try:
         # Perform hybrid search
         search_result = await hybrid_retriever.search(
@@ -196,6 +211,7 @@ async def ask_question(
 
         # Save to Convex if query_id provided
         if request.query_id:
+            # Save result (existing logic)
             asyncio.create_task(
                 convex_client.save_query_result(
                     query_id=request.query_id,
@@ -208,7 +224,7 @@ async def ask_question(
                     },
                 )
             )
-            # Also save citations
+            # Save citations (existing logic)
             asyncio.create_task(
                 convex_client.save_citations(
                     query_id=request.query_id,
@@ -222,11 +238,33 @@ async def ask_question(
                             "timestamp_start": c.timestamp_start,
                             "timestamp_end": c.timestamp_end,
                             "url": c.url,
-                            "score": answer.confidence,  # Use overall confidence as proxy for relevance if not available per citation
+                            "score": answer.confidence,
                         }
                         for c in answer.citations
                     ],
                 )
+            )
+
+        # Track usage
+        if request.user_id and request.workspace_id:
+            background_tasks.add_task(
+                track_usage,
+                user_id=request.user_id,
+                workspace_id=request.workspace_id,
+                resource_type="queries",
+                action="ask",
+                quantity=1,
+                metadata={"queryId": request.query_id},
+            )
+
+            # Also track API call
+            background_tasks.add_task(
+                track_usage,
+                user_id=request.user_id,
+                workspace_id=request.workspace_id,
+                resource_type="api_calls",
+                action="ask",
+                quantity=1,
             )
 
         return response
@@ -239,6 +277,7 @@ async def ask_question(
 @router.post("/neural-query", response_model=QueryResponse)
 async def neural_query(
     request: NeuralQueryRequest,
+    background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
 ):
     """
@@ -247,6 +286,17 @@ async def neural_query(
     Provides the highest quality answers by expanding the query
     into multiple search variants and reranking the results.
     """
+    # Check quota
+    if request.workspace_id:
+        quota = await convex_client.check_quota(
+            workspace_id=request.workspace_id, resource_type="queries", requested_quantity=1
+        )
+        if not quota.get("allowed", True):
+            raise HTTPException(
+                status_code=402,
+                detail=f"Quota exceeded: {quota.get('reason', 'Query limit reached')}",
+            )
+
     try:
         # Perform neural search
         search_result = await hybrid_retriever.search_neural(
@@ -325,6 +375,28 @@ async def neural_query(
                 )
             )
 
+        # Track usage
+        if request.user_id and request.workspace_id:
+            background_tasks.add_task(
+                track_usage,
+                user_id=request.user_id,
+                workspace_id=request.workspace_id,
+                resource_type="queries",
+                action="neural_query",
+                quantity=1,
+                metadata={"queryId": request.query_id},
+            )
+
+            # Also track API call
+            background_tasks.add_task(
+                track_usage,
+                user_id=request.user_id,
+                workspace_id=request.workspace_id,
+                resource_type="api_calls",
+                action="neural_query",
+                quantity=1,
+            )
+
         return response
 
     except Exception as e:
@@ -389,7 +461,7 @@ async def global_search(
 
 
 @router.post("/ask-stream")
-async def ask_question_stream(request: QueryRequest):
+async def ask_question_stream(request: QueryRequest) -> StreamingResponse:
     """
     Ask a question with streaming response.
 
@@ -430,7 +502,7 @@ async def ask_question_stream(request: QueryRequest):
 
 
 @router.post("/search", response_model=SearchResultResponse)
-async def search(request: SearchRequest):
+async def search(request: SearchRequest) -> SearchResultResponse:
     """
     Search for relevant content without generating an answer.
 
@@ -519,7 +591,7 @@ async def search(request: SearchRequest):
 
 
 @router.post("/entity-search")
-async def entity_search(request: EntitySearchRequest):
+async def entity_search(request: EntitySearchRequest) -> dict[str, Any]:
     """
     Search based on entity relationships.
 
@@ -557,7 +629,7 @@ async def entity_search(request: EntitySearchRequest):
 
 
 @router.get("/citation/{chunk_id}")
-async def get_citation_context(chunk_id: str):
+async def get_citation_context(chunk_id: str) -> dict[str, Any]:
     """
     Get full context for a citation.
 

@@ -21,6 +21,7 @@ import {
   AlertCircle,
   RefreshCw,
   Users,
+  CreditCard,
 } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -42,6 +43,7 @@ import type { Id } from "../../../../convex/_generated/dataModel"
 import { ErrorBoundary } from "@/components/ui/error-boundary"
 import { TeamSettings } from "./TeamSettings"
 import { APIKeySettings } from "./APIKeySettings"
+import { BillingSettings } from "./BillingSettings"
 
 interface SettingsProps {
   onLogout?: () => void
@@ -68,6 +70,7 @@ export function Settings({ onLogout }: SettingsProps) {
   const sections = [
     { id: "profile", label: "Profile", icon: User },
     { id: "team", label: "Team", icon: Users },
+    { id: "billing", label: "Billing", icon: CreditCard },
     { id: "llm", label: "AI Models", icon: Zap },
     { id: "apikeys", label: "API Keys", icon: Key },
     { id: "security", label: "Security", icon: Shield },
@@ -104,6 +107,12 @@ export function Settings({ onLogout }: SettingsProps) {
         {activeSection === "team" && (
           <ErrorBoundary>
             <TeamSettings workspaceId={workspace?._id} />
+          </ErrorBoundary>
+        )}
+
+        {activeSection === "billing" && (
+          <ErrorBoundary>
+            <BillingSettings />
           </ErrorBoundary>
         )}
 

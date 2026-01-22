@@ -491,5 +491,243 @@ class ConvexClient:
             logger.error(f"Failed to save citations: {e}")
             return False
 
+    async def update_job_progress(
+        self,
+        document_id: str,
+        step: str,
+        progress: int,
+        message: Optional[str] = None,
+    ) -> bool:
+        """
+        Update job progress for real-time status updates.
 
-# Global Convex client instance removed - use dependency injection
+        Sends progress updates to Convex via webhook for real-time
+        display in the frontend during document processing.
+
+        Args:
+            document_id: Convex document ID being processed
+            step: Processing step name (e.g., "downloading", "parsing", "embedding")
+            progress: Progress percentage (0-100)
+            message: Optional status message to display
+
+        Returns:
+            True if update was successful
+
+        Example:
+            >>> await client.update_job_progress(
+            ...     document_id="abc123",
+            ...     step="embedding",
+            ...     progress=45,
+            ...     message="Generating embeddings for chunk 45/100"
+            ... )
+        """
+        try:
+            import hashlib
+            import hmac
+            import json
+
+            # Prepare payload
+            payload = {
+                "documentId": document_id,
+                "step": step,
+                "progress": progress,
+            }
+            if message:
+                payload["message"] = message
+
+            payload_str = json.dumps(payload)
+
+            # Get webhook secret from settings
+            webhook_secret = settings.webhook_secret or "dev-webhook-secret-change-in-production"
+
+            # Generate HMAC signature
+            signature = hmac.new(
+                webhook_secret.encode(),
+                payload_str.encode(),
+                hashlib.sha256,
+            ).hexdigest()
+
+            # Send to Convex webhook endpoint
+            webhook_url = f"{self.convex_url}/webhook/progress"
+
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    webhook_url,
+                    content=payload_str,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Webhook-Signature": signature,
+                    },
+                    timeout=10.0,
+                )
+
+                if response.status_code == 200:
+                    return True
+                else:
+                    logger.warning(
+                        f"Progress update failed with status {response.status_code}: {response.text}"
+                    )
+                    return False
+
+        except Exception as e:
+            # Log but don't fail - progress updates are non-critical
+            logger.debug(f"Progress update failed (non-critical): {e}")
+            return False
+
+    async def track_usage(
+        self,
+        user_id: str,
+        workspace_id: str,
+        resource_type: str,
+        action: str,
+        quantity: int,
+        metadata: Optional[dict] = None,
+    ) -> bool:
+        """
+        Track usage event in Convex.
+
+        Args:
+            user_id: User ID
+            workspace_id: Workspace ID
+            resource_type: "documents", "queries", "storage", "api_calls"
+            action: Action performed (e.g., "process", "ask")
+            quantity: Amount used (count or bytes)
+            metadata: Additional metadata
+
+        Returns:
+            True if successful
+        """
+        try:
+            args: dict[str, Any] = {
+                "userId": user_id,
+                "workspaceId": workspace_id,
+                "resourceType": resource_type,
+                "action": action,
+                "quantity": quantity,
+            }
+            if metadata:
+                args["metadata"] = metadata
+
+            result = await self.call_mutation("billing:usage:trackUsageInternal", args)
+            return result is not None
+        except Exception as e:
+            logger.error(f"Failed to track usage: {e}")
+            return False
+
+    async def check_quota(
+        self,
+        workspace_id: str,
+        resource_type: str,
+        requested_quantity: int = 1,
+    ) -> dict:
+        """
+        Check if workspace has quota available.
+
+        Args:
+            workspace_id: Workspace ID
+            resource_type: Resource type
+            requested_quantity: Amount requested
+
+        Returns:
+            Quota check result
+        """
+        try:
+            response = await self.client.post(
+                "/api/query",
+                json={
+                    "path": "billing:quotas:checkQuota",
+                    "args": {
+                        "workspaceId": workspace_id,
+                        "resourceType": resource_type,
+                        "requestedQuantity": requested_quantity,
+                    },
+                },
+            )
+            response.raise_for_status()
+            result = response.json()
+            return result.get("value")
+        except Exception as e:
+            logger.error(f"Failed to check quota: {e}")
+            # Fail closed for safety, or open if you prefer availability
+            return {
+                "allowed": False,
+                "reason": f"Quota check failed: {e}",
+                "limit": 0,
+                "used": 0,
+                "remaining": 0,
+            }
+
+    async def get_subscription_status(self, workspace_id: str) -> Optional[dict]:
+        """
+        Get subscription status for a workspace.
+
+        Args:
+            workspace_id: Workspace ID
+
+        Returns:
+            Subscription status or None
+        """
+        try:
+            response = await self.client.post(
+                "/api/query",
+                json={
+                    "path": "billing:stripe:getSubscriptionStatus",
+                    "args": {"workspaceId": workspace_id},
+                },
+            )
+            response.raise_for_status()
+            result = response.json()
+            return result.get("value")
+        except Exception as e:
+            logger.error(f"Failed to get subscription status: {e}")
+            return None
+
+    async def get_user_llm_preferences(self, user_id: str) -> Optional[dict]:
+        """
+        Get user's LLM preferences including API keys.
+
+        Args:
+            user_id: User ID
+
+        Returns:
+            User preferences or None
+        """
+        try:
+            response = await self.client.post(
+                "/api/query",
+                json={
+                    "path": "users:getUserLLMPreferences",
+                    "args": {"userId": user_id},
+                },
+            )
+            response.raise_for_status()
+            result = response.json()
+            return result.get("value")
+        except Exception as e:
+            logger.error(f"Failed to get user LLM preferences: {e}")
+            return None
+
+    async def get_user_openrouter_key(self, user_id: str) -> Optional[dict]:
+        """
+        Get user's OpenRouter API key (internal use only).
+
+        Args:
+            user_id: User ID
+
+        Returns:
+            Dict with apiKey and model, or None
+        """
+        try:
+            response = await self.client.post(
+                "/api/query",
+                json={
+                    "path": "users:getUserOpenRouterKey",
+                    "args": {"userId": user_id},
+                },
+            )
+            response.raise_for_status()
+            result = response.json()
+            return result.get("value")
+        except Exception as e:
+            logger.error(f"Failed to get user OpenRouter key: {e}")
+            return None

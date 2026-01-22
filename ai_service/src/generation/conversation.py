@@ -4,17 +4,16 @@ Maintains chat history and provides context-aware responses.
 """
 
 import asyncio
-from typing import Optional, AsyncIterator
-from dataclasses import dataclass, field
-from datetime import datetime
-from collections import defaultdict
 import logging
 import uuid
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import AsyncIterator, Optional
 
 from ..generation.llm_client import LLMClient, llm_client
-from ..retrieval.hybrid_retriever import HybridRetriever, hybrid_retriever, HybridSearchResult
-from ..generation.synthesizer import AnswerSynthesizer, synthesizer, SynthesizedAnswer
-
+from ..generation.synthesizer import AnswerSynthesizer, SynthesizedAnswer, synthesizer
+from ..retrieval.hybrid_retriever import HybridRetriever, HybridSearchResult, hybrid_retriever
 
 logger = logging.getLogger(__name__)
 
@@ -250,7 +249,7 @@ class ConversationManager:
             raise ValueError(f"Conversation not found: {conversation_id}")
 
         # Add user message
-        user_message = conversation.add_message("user", message)
+        conversation.add_message("user", message)
 
         try:
             # Enhance query with conversation context
@@ -396,10 +395,8 @@ class ConversationManager:
         Returns:
             Synthesized answer
         """
-        # Build context with history
-        history_context = ""
         if len(conversation.messages) > 1:
-            history_messages = conversation.messages[-4:-1]  # Last 2 exchanges
+            history_messages = conversation.messages[-4:-1]
             history_parts = []
             for msg in history_messages:
                 if msg.role == "user":
@@ -408,7 +405,7 @@ class ConversationManager:
                     history_parts.append(f"Assistant: {msg.content[:200]}...")
 
             if history_parts:
-                history_context = "Previous conversation:\n" + "\n".join(history_parts) + "\n\n"
+                _ = "Previous conversation:\n" + "\n".join(history_parts) + "\n\n"
 
         # Use synthesizer with modified context
         return await self.synthesizer.synthesize(
@@ -419,7 +416,7 @@ class ConversationManager:
         """Delete a conversation."""
         async with self._lock:
             if conversation_id in self._conversations:
-                conversation = self._conversations.pop(conversation_id)
+                self._conversations.pop(conversation_id)
 
                 # Remove from user mapping
                 for user_id, conv_ids in self._user_conversations.items():

@@ -1,8 +1,10 @@
 {
   "dependencies": {
     "@ai-sdk/openai": "^3.0.12",
+    "@auth/core": "^0.37.0",
     "@convex-dev/action-cache": "^0.3.0",
     "@convex-dev/agent": "^0.3.2",
+    "@convex-dev/auth": "^0.0.90",
     "@convex-dev/rag": "^0.6.1",
     "@convex-dev/rate-limiter": "^0.3.2",
     "@convex-dev/workflow": "^0.3.3",
@@ -13,7 +15,8 @@
     "convex-helpers": "^0.1.111",
     "crypto": "^1.0.1",
     "oh-my-opencode": "^2.14.0",
-    "process": "^0.11.10"
+    "process": "^0.11.10",
+    "stripe": "^20.2.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

@@ -3,15 +3,14 @@ Vector search retrieval using Neo4j vector index.
 Performs semantic similarity search on chunk embeddings.
 """
 
-from typing import Optional
-from dataclasses import dataclass
 import logging
+from dataclasses import dataclass
+from typing import Optional
 
-from ..knowledge_graph.neo4j_client import Neo4jClient, neo4j_client
-from ..knowledge_graph.models import ContentChunk
-from ..processing.embeddings import EmbeddingGenerator, embedding_generator
 from ..config.settings import settings
-
+from ..knowledge_graph.models import ContentChunk
+from ..knowledge_graph.neo4j_client import Neo4jClient, neo4j_client
+from ..processing.embeddings import EmbeddingGenerator, embedding_generator
 
 logger = logging.getLogger(__name__)
 
@@ -96,17 +95,13 @@ class VectorSearchRetriever:
                 continue
 
             search_results.append(
-                VectorSearchResult(
-                    chunk=chunk, score=score, document_id=chunk.document_id
-                )
+                VectorSearchResult(chunk=chunk, score=score, document_id=chunk.document_id)
             )
 
             if len(search_results) >= top_k:
                 break
 
-        logger.info(
-            f"Vector search returned {len(search_results)} results for: {query[:50]}..."
-        )
+        logger.info(f"Vector search returned {len(search_results)} results for: {query[:50]}...")
         return search_results
 
     async def search_similar_chunks(
