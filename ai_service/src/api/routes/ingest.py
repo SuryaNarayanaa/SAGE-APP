@@ -44,8 +44,7 @@ class ProcessRequest(BaseModel):
     user_id: Optional[str] = Field(None, description="User ID", alias="userId")
     workspace_id: Optional[str] = Field(None, description="Workspace ID", alias="workspaceId")
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class ProcessURLRequest(BaseModel):
@@ -58,8 +57,7 @@ class ProcessURLRequest(BaseModel):
     user_id: Optional[str] = Field(None, description="User who owns the document", alias="userId")
     workspace_id: Optional[str] = Field(None, description="Workspace ID", alias="workspaceId")
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class ProcessResponse(BaseModel):
@@ -87,8 +85,7 @@ class BatchDeleteRequest(BaseModel):
         ..., description="List of document IDs to delete", alias="documentIds"
     )
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)
 
 
 @router.post("/process", response_model=ProcessResponse)

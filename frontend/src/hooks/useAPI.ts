@@ -1,7 +1,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 
-const API_BASE_URL = "http://localhost:8000";
+const API_BASE_URL = import.meta.env.VITE_AI_SERVICE_URL || "http://localhost:8000";
 
 // ============ WORKSPACE STATS ============
 

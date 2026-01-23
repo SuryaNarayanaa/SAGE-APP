@@ -41,8 +41,9 @@ class LoggingSettings(BaseSettings):
     include_traceback: bool = Field(default=True, description="Include full traceback in errors")
     redact_sensitive: bool = Field(default=True, description="Redact sensitive data from logs")
 
-    class Config:
-        env_prefix = "LOG_"
+    model_config = {
+        "env_prefix": "LOG_",
+    }
 
 
 def get_logging_settings() -> LoggingSettings:

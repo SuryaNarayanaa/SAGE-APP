@@ -239,12 +239,20 @@ app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 # CORS - configure appropriately for production
 # MUST be added last to be the outermost middleware, ensuring it handles
 # responses from other middlewares (like rate limiting)
+origins = [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
+# Add common local development origins if not present
+dev_origins = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000", "http://127.0.0.1:3000"]
+for do in dev_origins:
+    if do not in origins and settings.api_debug:
+        origins.append(do)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins.split(",") if settings.cors_origins else [],
+    allow_origins=origins if not settings.api_debug else ["*"] if settings.cors_origins == "*" else origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID", "X-Response-Time-Ms", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"],
 )
 
 

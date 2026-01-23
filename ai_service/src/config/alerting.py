@@ -60,8 +60,9 @@ class AlertingSettings(BaseSettings):
         default=300, description="Minimum seconds between same alert type"
     )
 
-    class Config:
-        env_prefix = "ALERT_"
+    model_config = {
+        "env_prefix": "ALERT_",
+    }
 
 
 def get_alerting_settings() -> AlertingSettings:

@@ -35,7 +35,7 @@ cd /home/surya/Projects/SAGE/ai_service
 
 # One-time setup
 pip install -e .
-
+cd ai_service && /home/surya/Projects/SAGE/.venv/bin/python -m uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 # Run
 uvicorn src.api.main:app --reload --port 8000
 ```

@@ -266,6 +266,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:
         """Add security headers to response."""
+        # Skip security headers for OPTIONS requests (CORS preflight)
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         response = await call_next(request)
 
         # Prevent clickjacking
@@ -281,15 +285,15 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
         # Content Security Policy (basic, adjust as needed)
-        # Note: This is a restrictive policy, may need adjustment for frontend
-        if not request.url.path.startswith("/docs"):
+        # Note: This is a restrictive policy, relaxed for API connectivity
+        if not request.url.path.startswith(("/docs", "/redoc", "/openapi.json")):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; "
                 "script-src 'self'; "
                 "style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data:; "
                 "font-src 'self'; "
-                "connect-src 'self'"
+                "connect-src 'self' http://localhost:5173 http://127.0.0.1:5173 http://localhost:3000"
             )
 
         # HSTS (only in production with HTTPS)
