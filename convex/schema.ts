@@ -31,6 +31,8 @@ export default defineSchema({
     createdAt: v.optional(v.number()),
     lastLoginAt: v.optional(v.number()),
     isActive: v.optional(v.boolean()),
+    // Stripe integration fields
+    stripeCustomerId: v.optional(v.string()),
     metadata: v.optional(
       v.object({
         bio: v.optional(v.string()),
@@ -54,6 +56,10 @@ export default defineSchema({
       v.literal("enterprise")
     ),
     createdAt: v.number(),
+    // Stripe subscription fields
+    stripeSubscriptionId: v.optional(v.string()),
+    stripePriceId: v.optional(v.string()),
+    subscriptionCurrentPeriodEnd: v.optional(v.number()),
     settings: v.optional(
       v.object({
         allowPublicSharing: v.optional(v.boolean()),

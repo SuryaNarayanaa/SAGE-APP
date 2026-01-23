@@ -264,3 +264,65 @@ export const initializeQuotas = mutation({
     return { success: true };
   },
 });
+
+/**
+ * Update quotas when a workspace plan changes.
+ * Called when upgrading or downgrading plans.
+ */
+export const updateQuotasForPlan = internalMutation({
+  args: {
+    workspaceId: v.id("workspaces"),
+    newPlan: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const plan = PLANS[args.newPlan as keyof typeof PLANS];
+    if (!plan) {
+      throw new Error("Invalid plan");
+    }
+
+    const now = Date.now();
+    const resourceTypes: ResourceType[] = [
+      "documents",
+      "queries",
+      "storage",
+      "api_calls",
+    ];
+
+    // Update quota records for each resource type
+    for (const resourceType of resourceTypes) {
+      const quotaLimit = plan.quotas[resourceType];
+
+      // Find existing quota record
+      const quotaRecord = await ctx.db
+        .query("quotas")
+        .withIndex("by_workspace_and_resource", (q) =>
+          q
+            .eq("workspaceId", args.workspaceId)
+            .eq("resourceType", resourceType)
+        )
+        .first();
+
+      if (quotaRecord) {
+        // Update existing quota record with new limits
+        await ctx.db.patch(quotaRecord._id, {
+          limit: quotaLimit.limit ?? 0,
+          period: quotaLimit.period,
+          resetAt: getNextResetTime(quotaLimit.period) ?? undefined,
+          updatedAt: now,
+        });
+      } else {
+        // Create new quota record if it doesn't exist
+        await ctx.db.insert("quotas", {
+          workspaceId: args.workspaceId,
+          resourceType,
+          limit: quotaLimit.limit ?? 0,
+          used: 0,
+          period: quotaLimit.period,
+          resetAt: getNextResetTime(quotaLimit.period) ?? undefined,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    }
+  },
+});

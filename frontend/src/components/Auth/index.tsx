@@ -1,5 +1,5 @@
 import * as React from "react"
-import { ArrowRight, Github, Mail, Lock, User, Loader2 } from "lucide-react"
+import { ArrowRight, Github, Mail, Lock, User, Loader2, UserX } from "lucide-react"
 import { useAuthActions } from "@convex-dev/auth/react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -54,6 +54,21 @@ export function AuthPage({ onSuccess }: AuthPageProps) {
     } catch (err) {
       console.error("OAuth error:", err);
       setError(err instanceof Error ? err.message : `${provider} sign-in failed`);
+      setIsLoading(false);
+    }
+  };
+
+  const handleGuestSignIn = async () => {
+    setIsLoading(true);
+    setError(null);
+    
+    try {
+      await signIn("anonymous");
+      onSuccess?.();
+    } catch (err) {
+      console.error("Guest sign-in error:", err);
+      setError(err instanceof Error ? err.message : "Guest sign-in failed");
+    } finally {
       setIsLoading(false);
     }
   };
@@ -181,6 +196,17 @@ export function AuthPage({ onSuccess }: AuthPageProps) {
           </form>
         </CardContent>
         <CardFooter className="flex flex-col space-y-4 pt-2">
+          {/* Continue as Guest */}
+          <Button 
+            variant="ghost" 
+            className="w-full h-10 text-muted-foreground hover:text-foreground hover:bg-background/40" 
+            disabled={isLoading}
+            onClick={handleGuestSignIn}
+          >
+            <UserX className="w-4 h-4 mr-2" />
+            Continue as Guest
+          </Button>
+          
           <p className="text-xs text-center text-muted-foreground">
             {flow === "signIn" ? "Don't have an account?" : "Already have an account?"}{" "}
             <button 

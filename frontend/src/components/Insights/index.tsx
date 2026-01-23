@@ -534,6 +534,9 @@ export function Insights() {
                   
                   // Custom Node Rendering
                   nodeCanvasObject={(node: any, ctx, globalScale) => {
+                    if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) {
+                      return;
+                    }
                     const isHover = node === hoverNode;
                     const isSelected = node === selectedNode;
                     const isNeighbor = highlightedNodes.has(node.id);
