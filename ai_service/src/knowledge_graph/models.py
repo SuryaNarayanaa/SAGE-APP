@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 
 class EntityType(str, Enum):
@@ -44,9 +44,11 @@ class RelationType(str, Enum):
 class Entity(BaseModel):
     """Represents an entity node in the knowledge graph."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     id: str = Field(..., description="Unique entity identifier")
     name: str = Field(..., description="Entity name/label")
-    entity_type: EntityType = Field(..., description="Type of entity")
+    entity_type: EntityType = Field(..., alias="type", description="Type of entity")
 
     # Optional metadata
     description: Optional[str] = None
@@ -62,13 +64,31 @@ class Entity(BaseModel):
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
 
+    @field_validator("entity_type", mode="before")
+    @classmethod
+    def coerce_entity_type(cls, value: EntityType | str) -> EntityType:
+        """Coerce unknown legacy entity labels to OTHER."""
+        if isinstance(value, EntityType):
+            return value
+        try:
+            return EntityType(value)
+        except ValueError:
+            return EntityType.OTHER
+
+    @property
+    def type(self) -> EntityType:
+        """Legacy compatibility alias."""
+        return self.entity_type
+
 
 class Relationship(BaseModel):
     """Represents a relationship edge in the knowledge graph."""
 
-    source_id: str = Field(..., description="Source entity ID")
-    target_id: str = Field(..., description="Target entity ID")
-    relation_type: RelationType = Field(..., description="Type of relationship")
+    model_config = ConfigDict(populate_by_name=True)
+
+    source_id: str = Field(..., alias="source", description="Source entity ID")
+    target_id: str = Field(..., alias="target", description="Target entity ID")
+    relation_type: RelationType = Field(..., alias="type", description="Type of relationship")
 
     # Optional metadata
     description: Optional[str] = None
@@ -77,6 +97,21 @@ class Relationship(BaseModel):
 
     # Source tracking
     source_chunk_id: Optional[str] = None
+
+    @property
+    def source(self) -> str:
+        """Legacy compatibility alias."""
+        return self.source_id
+
+    @property
+    def target(self) -> str:
+        """Legacy compatibility alias."""
+        return self.target_id
+
+    @property
+    def type(self) -> RelationType:
+        """Legacy compatibility alias."""
+        return self.relation_type
 
 
 class ContentChunk(BaseModel):

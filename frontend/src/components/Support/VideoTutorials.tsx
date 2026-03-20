@@ -1,4 +1,3 @@
-import React from "react";
 import { Play, Clock } from "lucide-react";
 
 export function VideoTutorials() {

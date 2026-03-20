@@ -10,6 +10,9 @@
 // Note: Convex hooks would be used when full Convex integration is enabled
 // import { useAction, useMutation } from "convex/react";
 import { useState, useCallback, useEffect } from "react";
+import { getAIServiceUrl } from "@/lib/config";
+
+const API_BASE_URL = getAIServiceUrl();
 
 // ============================================================================
 // TYPE DEFINITIONS
@@ -30,8 +33,6 @@ export interface UseSageAgentOptions {
   userId: string;
   documentIds?: string[];
   onError?: (error: Error) => void;
-  /** User's OpenRouter API key for using their own credits */
-  openRouterKey?: string;
   /** User's preferred model (e.g., "deepseek/deepseek-r1-0528:free") */
   preferredModel?: string;
 }
@@ -95,18 +96,13 @@ export function useSageAgent(options: UseSageAgentOptions) {
         use_web_search: true,
       };
       
-      // Add user's OpenRouter API key if provided
-      if (options.openRouterKey) {
-        requestBody.user_openrouter_key = options.openRouterKey;
-      }
-      
       // Add user's preferred model if provided
       if (options.preferredModel) {
         requestBody.user_model = options.preferredModel;
       }
       
       // This would need to be called via useAction, but we're showing the pattern
-      const response = await fetch("http://localhost:8000/query/ask", {
+      const response = await fetch(`${API_BASE_URL}/query/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
@@ -176,18 +172,13 @@ export function useSageAgent(options: UseSageAgentOptions) {
         document_ids: documentIds || options.documentIds,
       };
       
-      // Add user's OpenRouter API key if provided
-      if (options.openRouterKey) {
-        requestBody.user_openrouter_key = options.openRouterKey;
-      }
-      
       // Add user's preferred model if provided
       if (options.preferredModel) {
         requestBody.user_model = options.preferredModel;
       }
 
       // Use direct API call as fallback
-      const response = await fetch("http://localhost:8000/query/ask", {
+      const response = await fetch(`${API_BASE_URL}/query/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
@@ -322,7 +313,7 @@ export function useDocumentWorkflow() {
 
     try {
       // Use direct API call
-      const response = await fetch(`http://localhost:8000/api/process`, {
+      const response = await fetch(`${API_BASE_URL}/api/process`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -354,7 +345,7 @@ export function useDocumentWorkflow() {
     if (!workflowId) return null;
 
     try {
-      const response = await fetch(`http://localhost:8000/api/status/${workflowId}`);
+      const response = await fetch(`${API_BASE_URL}/api/status/${workflowId}`);
       
       if (!response.ok) {
         return { status: "unknown" };
@@ -419,7 +410,7 @@ export function useCachedWorkspaceStats() {
         }
       }
 
-      const response = await fetch("http://localhost:8000/workspace/stats");
+      const response = await fetch(`${API_BASE_URL}/workspace/stats`);
       
       if (!response.ok) {
         throw new Error(await response.text());
@@ -472,7 +463,7 @@ export function useCachedDocumentSummary(documentId: string | undefined) {
     }
 
     try {
-      const response = await fetch("http://localhost:8000/query/ask", {
+      const response = await fetch(`${API_BASE_URL}/query/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -534,7 +525,7 @@ export function useCachedSearch() {
     }
 
     try {
-      const response = await fetch("http://localhost:8000/query/search", {
+      const response = await fetch(`${API_BASE_URL}/query/search`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

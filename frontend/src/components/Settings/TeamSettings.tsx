@@ -142,7 +142,12 @@ export function TeamSettings({ workspaceId }: TeamSettingsProps) {
             {members?.map((member) => (
               <MemberRow
                 key={member.id}
-                member={member}
+                member={{
+                  ...member,
+                  name: member.name ?? member.email ?? "Unknown user",
+                  email: member.email ?? "No email",
+                  role: member.role ?? "user",
+                }}
                 workspaceId={workspaceId}
                 currentUserId={convexId}
                 isOwner={isOwner}
@@ -180,7 +185,15 @@ export function TeamSettings({ workspaceId }: TeamSettingsProps) {
               .map((invitation) => (
                 <InvitationRow
                   key={invitation.id}
-                  invitation={invitation}
+                  invitation={{
+                    ...invitation,
+                    inviter: invitation.inviter
+                      ? {
+                          name: invitation.inviter.name ?? invitation.inviter.email ?? "Unknown",
+                          email: invitation.inviter.email ?? "No email",
+                        }
+                      : null,
+                  }}
                   workspaceId={workspaceId}
                   currentUserId={convexId}
                   canManage={canManage}

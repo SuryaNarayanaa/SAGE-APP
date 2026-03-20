@@ -38,6 +38,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { getAIServiceUrl } from "@/lib/config"
+
+const API_BASE_URL = getAIServiceUrl()
 import { cn } from "@/lib/utils"
 
 // ============================================================================
@@ -110,8 +113,6 @@ const ENTITY_ICONS: Record<string, any> = {
   PRODUCT: Package,
   OTHER: HelpCircle,
 }
-
-const API_BASE_URL = "http://localhost:8000"
 
 // ============================================================================
 // COMPONENT

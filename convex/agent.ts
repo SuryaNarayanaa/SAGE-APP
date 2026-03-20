@@ -12,6 +12,7 @@
 
 import { action } from "./_generated/server";
 import { v } from "convex/values";
+import { getAIServiceUrl } from "./config";
 
 // ============================================================================
 // AGENT ACTIONS - Direct API Fallback
@@ -30,7 +31,7 @@ export const query = action({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch("http://localhost:8000/query/ask", {
+      const response = await fetch(`${getAIServiceUrl()}/query/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -80,7 +81,7 @@ export const searchDocuments = action({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch("http://localhost:8000/query/search", {
+      const response = await fetch(`${getAIServiceUrl()}/query/search`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -136,7 +137,7 @@ export const searchEntities = action({
         args.entityTypes.forEach(t => params.append("entity_types", t));
       }
 
-      const response = await fetch(`http://localhost:8000/graph/search?${params}`);
+      const response = await fetch(`${getAIServiceUrl()}/graph/search?${params}`);
 
       if (!response.ok) {
         return { success: false, error: "Entity search failed", entities: [] };
@@ -171,9 +172,7 @@ export const getDocumentInfo = action({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch(
-        `http://localhost:8000/api/status/${args.documentId}`
-      );
+      const response = await fetch(`${getAIServiceUrl()}/api/status/${args.documentId}`);
 
       if (!response.ok) {
         return { success: false, error: "Document not found" };
@@ -205,7 +204,7 @@ export const webSearch = action({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch("http://localhost:8000/query/web-search", {
+      const response = await fetch(`${getAIServiceUrl()}/query/web-search`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -242,7 +241,7 @@ export const analyzeDocument = action({
     try {
       // Get document chunks
       const chunksResponse = await fetch(
-        `http://localhost:8000/api/document/${args.documentId}/chunks`
+        `${getAIServiceUrl()}/api/document/${args.documentId}/chunks`
       );
 
       if (!chunksResponse.ok) {
@@ -253,7 +252,7 @@ export const analyzeDocument = action({
 
       // Get entities
       const entitiesResponse = await fetch(
-        `http://localhost:8000/graph/document/${args.documentId}?include_entities=true`
+        `${getAIServiceUrl()}/graph/document/${args.documentId}?include_entities=true`
       );
 
       const graphData = entitiesResponse.ok 

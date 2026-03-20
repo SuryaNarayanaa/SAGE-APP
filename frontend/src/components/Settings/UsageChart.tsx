@@ -76,7 +76,7 @@ export function UsageChart({
                   labelStyle={{ color: "hsl(var(--foreground))" }}
                 />
                 <Bar dataKey="value" fill={color} radius={[4, 4, 0, 0]}>
-                  {formattedData.map((entry, index) => (
+                  {formattedData.map((_, index) => (
                     <Cell key={`cell-${index}`} fill={color} />
                   ))}
                 </Bar>

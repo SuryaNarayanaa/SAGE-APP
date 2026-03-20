@@ -2,7 +2,7 @@ import React from "react";
 import { Button } from "@/components/ui/button";
 import { SageLogo } from "@/components/ui/icons";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, CheckCircle, Zap, Lock, BarChart } from "lucide-react";
+import { ArrowRight, Zap, Lock, BarChart } from "lucide-react";
 
 export function LandingPage() {
   const navigate = useNavigate();

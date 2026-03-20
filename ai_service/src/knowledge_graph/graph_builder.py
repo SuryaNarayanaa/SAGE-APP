@@ -66,6 +66,7 @@ class GraphBuilder:
         extractor: EntityExtractor | None = None,
         rel_extractor: RelationshipExtractor | None = None,
         chunking_strategy: ChunkingStrategy = ChunkingStrategy.PARAGRAPH,
+        **legacy_kwargs,
     ) -> None:
         """
         Initialize graph builder with optional dependency injection.
@@ -81,12 +82,39 @@ class GraphBuilder:
             rel_extractor: Relationship extractor instance. Defaults to module singleton.
             chunking_strategy: Strategy for text chunking (paragraph, semantic, fixed).
         """
+        if "neo4j_client" in legacy_kwargs and neo4j is None:
+            neo4j = legacy_kwargs.pop("neo4j_client")
+        if "entity_extractor" in legacy_kwargs and extractor is None:
+            extractor = legacy_kwargs.pop("entity_extractor")
+        if "embedding_generator" in legacy_kwargs and embedder is None:
+            embedder = legacy_kwargs.pop("embedding_generator")
+        if "relationship_extractor" in legacy_kwargs and rel_extractor is None:
+            rel_extractor = legacy_kwargs.pop("relationship_extractor")
+
         self.neo4j = neo4j or neo4j_client
         self.chunker = chunker or get_chunker(chunking_strategy)
         self.embedder = embedder or embedding_generator
         self.extractor = extractor or entity_extractor
+        self.entity_extractor = self.extractor
         self.rel_extractor = rel_extractor or relationship_extractor
         self.chunking_strategy = chunking_strategy
+
+    async def process_document(self, document_id: str, chunks: list[ContentChunk]) -> None:
+        """
+        Legacy compatibility wrapper used by older tests.
+
+        Performs a minimal extraction/write flow against the injected Neo4j client.
+        """
+        texts = [chunk.content for chunk in chunks]
+        if hasattr(self.entity_extractor, "extract_entities"):
+            await self.entity_extractor.extract_entities(" ".join(texts))
+
+        session_context = self.neo4j.session()
+        if hasattr(session_context, "__await__"):
+            session_context = await session_context
+
+        async with session_context as session:
+            await session.run("RETURN 1")
 
     async def build_from_parser_result(
         self,

@@ -6,7 +6,6 @@
 
 import { v } from "convex/values";
 import { query, mutation, internalMutation } from "./_generated/server";
-import { Id } from "./_generated/dataModel";
 
 // ============================================================================
 // NOTIFICATION QUERIES

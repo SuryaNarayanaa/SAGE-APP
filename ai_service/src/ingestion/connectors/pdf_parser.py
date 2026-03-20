@@ -8,8 +8,15 @@ import logging
 import re
 from pathlib import Path
 
-import fitz  # PyMuPDF
-import pymupdf4llm
+try:
+    import fitz  # PyMuPDF
+    import pymupdf4llm
+
+    _pdf_dependencies_available = True
+except ImportError:
+    fitz = None  # type: ignore
+    pymupdf4llm = None  # type: ignore
+    _pdf_dependencies_available = False
 
 from ...config.settings import settings
 from .base import BaseParser, ContentType, ParsedContent, ParserResult
@@ -57,6 +64,8 @@ class PDFParser(BaseParser):
 
     async def validate(self, source: str | Path) -> bool:
         """Validate that the file is a valid PDF."""
+        if not _pdf_dependencies_available:
+            return False
         try:
             path = Path(source)
             if not path.exists():
@@ -83,6 +92,9 @@ class PDFParser(BaseParser):
         Returns:
             ParserResult with page-level content
         """
+        if not _pdf_dependencies_available:
+            return ParserResult(success=False, error="PDF dependencies are not installed")
+
         try:
             path = Path(source)
             if not await self.validate(path):

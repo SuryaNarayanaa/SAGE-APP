@@ -1,7 +1,8 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { getAIServiceUrl } from "@/lib/config";
 
-const API_BASE_URL = import.meta.env.VITE_AI_SERVICE_URL || "http://localhost:8000";
+const API_BASE_URL = getAIServiceUrl();
 
 // ============ WORKSPACE STATS ============
 
@@ -92,8 +93,6 @@ export function useAskSage() {
       document_ids?: string[];
       use_web_search?: boolean;
       max_contexts?: number;
-      /** User's OpenRouter API key for using their own credits */
-      user_openrouter_key?: string;
       /** User's preferred model (e.g., "deepseek/deepseek-r1-0528:free") */
       user_model?: string;
     } = {}
@@ -110,10 +109,6 @@ export function useAskSage() {
         max_contexts: options.max_contexts ?? 10,
       };
       
-      // Add optional OpenRouter preferences
-      if (options.user_openrouter_key) {
-        requestBody.user_openrouter_key = options.user_openrouter_key;
-      }
       if (options.user_model) {
         requestBody.user_model = options.user_model;
       }
@@ -790,10 +785,11 @@ export function useOpenRouterModels() {
     setIsLoading(true);
     setError(null);
     try {
-      const url = apiKey 
-        ? `${API_BASE_URL}/llm/models/all?api_key=${encodeURIComponent(apiKey)}`
-        : `${API_BASE_URL}/llm/models/all`;
-      const response = await fetch(url);
+      const response = await fetch(`${API_BASE_URL}/llm/models/all`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(apiKey ? { apiKey } : {}),
+      });
       if (response.ok) {
         const data = await response.json();
         if (data.error) {
@@ -831,10 +827,11 @@ export function useFreeOpenRouterModels() {
     setIsLoading(true);
     setError(null);
     try {
-      const url = apiKey 
-        ? `${API_BASE_URL}/llm/models/free?api_key=${encodeURIComponent(apiKey)}`
-        : `${API_BASE_URL}/llm/models/free`;
-      const response = await fetch(url);
+      const response = await fetch(`${API_BASE_URL}/llm/models/free`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(apiKey ? { apiKey } : {}),
+      });
       if (response.ok) {
         const data = await response.json();
         if (data.error) {
@@ -955,11 +952,9 @@ export function useTestGeneration() {
 // ============ USER OPENROUTER KEY HOOK ============
 
 /**
- * Hook to fetch user's OpenRouter API key from Convex
- * This is used to pass the user's key to the AI service for LLM calls
+ * Legacy hook kept for compatibility; stored API keys are no longer returned to the browser.
  */
 export function useUserOpenRouterKey(userId: string | undefined) {
-  const [apiKey, setApiKey] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -972,19 +967,21 @@ export function useUserOpenRouterKey(userId: string | undefined) {
       }
 
       try {
-        // Try to dynamically import Convex and fetch the key
+        // Try to dynamically import Convex and fetch model preferences only
         const { api } = await import("../../../convex/_generated/api");
         const { ConvexHttpClient } = await import("convex/browser");
         
         // Create a Convex HTTP client for one-off queries
-        const convexUrl = import.meta.env.VITE_CONVEX_URL || "https://standing-dolphin-25.convex.cloud";
+        const convexUrl = import.meta.env.VITE_CONVEX_URL;
+        if (!convexUrl) {
+          throw new Error("VITE_CONVEX_URL is not configured");
+        }
         const client = new ConvexHttpClient(convexUrl);
         
-        const result = await client.query(api.users.getUserOpenRouterKey, { userId });
+        const result = await client.query(api.users.getUserLLMPreferences, { userId });
         
-        if (result) {
-          setApiKey(result.apiKey);
-          setModel(result.model);
+        if (result?.openrouterModel) {
+          setModel(result.openrouterModel);
         }
       } catch (err) {
         // Convex not available or query failed - this is expected in some cases
@@ -998,5 +995,5 @@ export function useUserOpenRouterKey(userId: string | undefined) {
     fetchKey();
   }, [userId]);
 
-  return { apiKey, model, isLoading, error };
+  return { apiKey: null, model, isLoading, error };
 }

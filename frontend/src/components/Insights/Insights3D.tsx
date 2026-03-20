@@ -174,7 +174,7 @@ export function Insights3D() {
   useEffect(() => {
     if (isRotating && graphRef.current) {
       const interval = setInterval(() => {
-        const { x, y, z } = graphRef.current.cameraPosition();
+        const { x, z } = graphRef.current.cameraPosition();
         const dist = Math.hypot(x, z);
         const currentAngle = Math.atan2(x, z);
         const newAngle = currentAngle + 0.005;

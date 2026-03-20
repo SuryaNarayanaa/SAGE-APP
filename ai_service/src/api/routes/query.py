@@ -42,10 +42,6 @@ class QueryRequest(BaseModel):
         5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
     )
     stream: bool = Field(False, description="Stream the response")
-    # User LLM preferences
-    user_openrouter_key: Optional[str] = Field(
-        None, alias="userOpenRouterKey", description="User's OpenRouter API key"
-    )
     user_model: Optional[str] = Field(None, alias="userModel", description="User's preferred model")
 
 
@@ -70,10 +66,6 @@ class NeuralQueryRequest(BaseModel):
         5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
     )
     stream: bool = Field(False, description="Stream the response")
-    # User LLM preferences
-    user_openrouter_key: Optional[str] = Field(
-        None, alias="userOpenRouterKey", description="User's OpenRouter API key"
-    )
     user_model: Optional[str] = Field(None, alias="userModel", description="User's preferred model")
 
 
@@ -168,6 +160,14 @@ async def ask_question(
             )
 
     try:
+        user_openrouter_key: str | None = None
+        user_model = request.user_model
+        if request.user_id:
+            user_prefs = await convex_client.get_user_openrouter_key(request.user_id)
+            if user_prefs:
+                user_openrouter_key = user_prefs.get("apiKey")
+                user_model = user_model or user_prefs.get("model")
+
         # Perform hybrid search
         search_result = await hybrid_retriever.search(
             query=request.question,
@@ -183,8 +183,8 @@ async def ask_question(
             question=request.question,
             search_result=search_result,
             max_contexts=request.max_contexts,
-            user_openrouter_key=request.user_openrouter_key,
-            user_model=request.user_model,
+            user_openrouter_key=user_openrouter_key,
+            user_model=user_model,
         )
 
         # Format response
@@ -298,6 +298,14 @@ async def neural_query(
             )
 
     try:
+        user_openrouter_key: str | None = None
+        user_model = request.user_model
+        if request.user_id:
+            user_prefs = await convex_client.get_user_openrouter_key(request.user_id)
+            if user_prefs:
+                user_openrouter_key = user_prefs.get("apiKey")
+                user_model = user_model or user_prefs.get("model")
+
         # Perform neural search
         search_result = await hybrid_retriever.search_neural(
             query=request.question,
@@ -312,8 +320,8 @@ async def neural_query(
             question=request.question,
             search_result=search_result,
             max_contexts=request.max_contexts,
-            user_openrouter_key=request.user_openrouter_key,
-            user_model=request.user_model,
+            user_openrouter_key=user_openrouter_key,
+            user_model=user_model,
         )
 
         # Format response

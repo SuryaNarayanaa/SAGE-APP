@@ -7,10 +7,13 @@ import logging
 import os
 import tempfile
 import uuid
+import hashlib
+import hmac
+from urllib.parse import urlparse
 from typing import Any, Optional
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.settings import settings
@@ -26,6 +29,29 @@ from ..dependencies import get_convex_client, get_graph_builder, get_neo4j_clien
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["ingestion"])
+
+
+def _verify_webhook_signature(payload: str, signature: str | None) -> bool:
+    """Verify HMAC-SHA256 signature for internal webhooks."""
+    if not signature:
+        return False
+
+    expected_signature = hmac.new(
+        settings.webhook_secret.encode(),
+        payload.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(signature, expected_signature)
+
+
+def _is_allowed_download_url(file_url: str) -> bool:
+    """Restrict server-side downloads to trusted hosts."""
+    parsed = urlparse(file_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+
+    allowed_hosts = {urlparse(settings.convex_url).hostname, "localhost", "127.0.0.1"}
+    return parsed.hostname in {host for host in allowed_hosts if host}
 
 
 class ProcessRequest(BaseModel):
@@ -140,13 +166,30 @@ async def process_document(
 
         # Download file from URL if provided
         if request.file_url:
+            if not _is_allowed_download_url(request.file_url):
+                raise HTTPException(status_code=400, detail="Untrusted file URL")
             async with httpx.AsyncClient() as client:
-                response = await client.get(request.file_url)
-                response.raise_for_status()
-
-                # Check file size before saving
-                file_size = len(response.content)
                 max_size = settings.max_file_size_mb * 1024 * 1024  # Convert MB to bytes
+                ext = os.path.splitext(request.filename)[1] or f".{request.file_type}"
+
+                file_size = 0
+                async with client.stream("GET", request.file_url) as response:
+                    response.raise_for_status()
+
+                    with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_file:
+                        async for chunk in response.aiter_bytes():
+                            file_size += len(chunk)
+                            if file_size > max_size:
+                                await update_progress("processing", 0, "File too large")
+                                raise HTTPException(
+                                    status_code=413,
+                                    detail=(
+                                        f"File too large. Maximum size: {settings.max_file_size_mb}MB, "
+                                        f"got: {file_size / (1024 * 1024):.2f}MB"
+                                    ),
+                                )
+                            temp_file.write(chunk)
+                        temp_path = temp_file.name
 
                 # Check storage quota if workspace_id provided
                 if request.workspace_id:
@@ -161,24 +204,6 @@ async def process_document(
                             status_code=402,
                             detail=f"Storage quota exceeded: {storage_quota.get('reason')}",
                         )
-
-                if file_size > max_size:
-                    await update_progress("processing", 0, "File too large")
-                    raise HTTPException(
-                        status_code=413,
-                        detail=(
-                            f"File too large. Maximum size: {settings.max_file_size_mb}MB, "
-                            f"got: {file_size / (1024 * 1024):.2f}MB"
-                        ),
-                    )
-
-                # Determine file extension
-                ext = os.path.splitext(request.filename)[1] or f".{request.file_type}"
-
-                # Save to temp file
-                with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_file:
-                    temp_file.write(response.content)
-                    temp_path = temp_file.name
         else:
             # Try to download from Convex storage using storage_id
             temp_path_result = await convex_client.download_file(request.storage_id)
@@ -604,6 +629,7 @@ class WebhookDeleteRequest(BaseModel):
 @router.post("/webhook/delete")
 async def webhook_delete_document(
     request: WebhookDeleteRequest,
+    raw_request: Request,
     neo4j_client: Neo4jClient = Depends(get_neo4j_client),
 ) -> dict[str, Any]:
     """
@@ -619,6 +645,11 @@ async def webhook_delete_document(
         Success status and deletion details
     """
     try:
+        payload = (await raw_request.body()).decode()
+        signature = raw_request.headers.get("X-Webhook-Signature")
+        if not _verify_webhook_signature(payload, signature):
+            raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
         success = await neo4j_client.delete_document_by_convex_id(request.document_id)
         if not success:
             # Document may not exist in graph yet (never processed) - that's OK
@@ -655,6 +686,7 @@ class BatchWebhookDeleteRequest(BaseModel):
 @router.post("/webhook/batch-delete")
 async def webhook_batch_delete_documents(
     request: BatchWebhookDeleteRequest,
+    raw_request: Request,
     neo4j_client: Neo4jClient = Depends(get_neo4j_client),
 ) -> dict[str, Any]:
     """
@@ -667,6 +699,11 @@ async def webhook_batch_delete_documents(
         Success status with counts of deleted and not-found documents
     """
     try:
+        payload = (await raw_request.body()).decode()
+        signature = raw_request.headers.get("X-Webhook-Signature")
+        if not _verify_webhook_signature(payload, signature):
+            raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
         deleted_count = 0
         not_found_count = 0
 

@@ -11,7 +11,6 @@ import { useQuery, useMutation } from "convex/react"
 import { AnimatePresence, motion } from "framer-motion"
 import {
   Bell,
-  CheckCheck,
   Trash2,
   FileText,
   AlertTriangle,

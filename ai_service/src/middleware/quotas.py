@@ -10,7 +10,8 @@ from fastapi import Depends, HTTPException
 from starlette.status import HTTP_402_PAYMENT_REQUIRED
 
 from ..api.dependencies import get_convex_client
-from ..auth.api_keys import verify_api_key
+from ..auth.models import UserContext
+from ..middleware.auth import verify_api_key
 from ..services.convex_client import ConvexClient
 
 
@@ -33,7 +34,7 @@ class QuotaCheck:
 
     async def __call__(
         self,
-        user: Annotated[dict, Depends(verify_api_key)],
+        user: Annotated[UserContext, Depends(verify_api_key)],
         convex: Annotated[ConvexClient, Depends(get_convex_client)],
     ) -> dict:
         """
@@ -49,7 +50,7 @@ class QuotaCheck:
         Raises:
             HTTPException(402): If quota is exceeded
         """
-        workspace_id = user.get("workspaceId")
+        workspace_id = user.workspace_id
         if not workspace_id:
             # If no workspace (e.g. admin or system), skip quota check
             return {"allowed": True, "unlimited": True}
