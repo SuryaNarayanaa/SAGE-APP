@@ -95,6 +95,7 @@ export function useSageAgent(options: UseSageAgentOptions) {
         question: initialMessage,
         use_web_search: true,
         strict_grounding: false,
+        user_id: options.userId,
       };
       
       // Add user's preferred model if provided
@@ -172,6 +173,7 @@ export function useSageAgent(options: UseSageAgentOptions) {
         max_contexts: 10,
         strict_grounding: false,
         document_ids: documentIds || options.documentIds,
+        user_id: options.userId,
       };
       
       // Add user's preferred model if provided

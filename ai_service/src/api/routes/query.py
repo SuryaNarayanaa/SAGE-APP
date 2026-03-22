@@ -8,12 +8,13 @@ import json
 import logging
 from typing import Any, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...generation.synthesizer import synthesizer
 from ...knowledge_graph.neo4j_client import neo4j_client
+from ...middleware.auth import get_request_user_context
 from ...middleware.usage import track_usage
 from ...retrieval.hybrid_retriever import hybrid_retriever
 from ...services.convex_client import ConvexClient
@@ -21,6 +22,18 @@ from ..dependencies import get_convex_client
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/query", tags=["query"])
+
+
+def _resolve_query_identity(
+    request: Request,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> tuple[str | None, str | None]:
+    """Resolve user and workspace from authenticated request context when present."""
+    user_context = get_request_user_context(request)
+    if user_context:
+        return user_context.user_id, user_context.workspace_id
+    return user_id, workspace_id
 
 
 class QueryRequest(BaseModel):
@@ -161,6 +174,7 @@ class SearchResultResponse(BaseModel):
 
 @router.post("/ask", response_model=QueryResponse)
 async def ask_question(
+    http_request: Request,
     request: QueryRequest,
     background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
@@ -171,10 +185,14 @@ async def ask_question(
     Uses hybrid retrieval (vector + graph + web) to find
     relevant context, then generates an answer with LLM.
     """
+    effective_user_id, effective_workspace_id = _resolve_query_identity(
+        http_request, request.user_id, request.workspace_id
+    )
+
     # Check quota
-    if request.workspace_id:
+    if effective_workspace_id:
         quota = await convex_client.check_quota(
-            workspace_id=request.workspace_id, resource_type="queries", requested_quantity=1
+            workspace_id=effective_workspace_id, resource_type="queries", requested_quantity=1
         )
         if not quota.get("allowed", True):
             raise HTTPException(
@@ -185,8 +203,8 @@ async def ask_question(
     try:
         user_openrouter_key: str | None = None
         user_model = request.user_model
-        if request.user_id:
-            user_prefs = await convex_client.get_user_openrouter_key(request.user_id)
+        if effective_user_id:
+            user_prefs = await convex_client.get_user_openrouter_key(effective_user_id)
             if user_prefs:
                 user_openrouter_key = user_prefs.get("apiKey")
                 user_model = user_model or user_prefs.get("model")
@@ -282,11 +300,11 @@ async def ask_question(
             )
 
         # Track usage
-        if request.user_id and request.workspace_id:
+        if effective_user_id and effective_workspace_id:
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="queries",
                 action="ask",
                 quantity=1,
@@ -296,8 +314,8 @@ async def ask_question(
             # Also track API call
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="api_calls",
                 action="ask",
                 quantity=1,
@@ -312,6 +330,7 @@ async def ask_question(
 
 @router.post("/neural-query", response_model=QueryResponse)
 async def neural_query(
+    http_request: Request,
     request: NeuralQueryRequest,
     background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
@@ -322,10 +341,14 @@ async def neural_query(
     Provides the highest quality answers by expanding the query
     into multiple search variants and reranking the results.
     """
+    effective_user_id, effective_workspace_id = _resolve_query_identity(
+        http_request, request.user_id, request.workspace_id
+    )
+
     # Check quota
-    if request.workspace_id:
+    if effective_workspace_id:
         quota = await convex_client.check_quota(
-            workspace_id=request.workspace_id, resource_type="queries", requested_quantity=1
+            workspace_id=effective_workspace_id, resource_type="queries", requested_quantity=1
         )
         if not quota.get("allowed", True):
             raise HTTPException(
@@ -336,8 +359,8 @@ async def neural_query(
     try:
         user_openrouter_key: str | None = None
         user_model = request.user_model
-        if request.user_id:
-            user_prefs = await convex_client.get_user_openrouter_key(request.user_id)
+        if effective_user_id:
+            user_prefs = await convex_client.get_user_openrouter_key(effective_user_id)
             if user_prefs:
                 user_openrouter_key = user_prefs.get("apiKey")
                 user_model = user_model or user_prefs.get("model")
@@ -434,11 +457,11 @@ async def neural_query(
             )
 
         # Track usage
-        if request.user_id and request.workspace_id:
+        if effective_user_id and effective_workspace_id:
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="queries",
                 action="neural_query",
                 quantity=1,
@@ -448,8 +471,8 @@ async def neural_query(
             # Also track API call
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="api_calls",
                 action="neural_query",
                 quantity=1,
@@ -464,6 +487,7 @@ async def neural_query(
 
 @router.post("/global-search", response_model=SearchResultResponse)
 async def global_search(
+    http_request: Request,
     request: SearchRequest,
     convex_client: ConvexClient = Depends(get_convex_client),
 ):
@@ -474,6 +498,8 @@ async def global_search(
     to find the most relevant information across the entire workspace.
     """
     try:
+        effective_user_id, _ = _resolve_query_identity(http_request, None, None)
+
         # Global search uses hybrid retriever with reranking enabled by default
         result = await hybrid_retriever.search_neural(
             query=request.query,
@@ -509,6 +535,7 @@ async def global_search(
                     metadata={
                         "retrievalMethod": "global_search",
                         "resultsCount": len(results),
+                        "requestedBy": effective_user_id,
                     },
                 )
             )

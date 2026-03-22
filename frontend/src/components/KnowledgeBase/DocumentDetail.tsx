@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { useDocument, useDocumentGraph, useDocumentChunks } from "@/hooks/useAPI"
+import { useAuth } from "@/providers/AuthProvider"
 
 // Entity type colors matching backend
 const ENTITY_COLORS: Record<string, string> = {
@@ -43,6 +44,7 @@ interface DocumentDetailProps {
 }
 
 export function DocumentDetail({ documentId, onBack }: DocumentDetailProps) {
+  const { userId } = useAuth()
   const [activeTab, setActiveTab] = React.useState<"viewer" | "graph">("viewer")
   const graphRef = React.useRef<any>(null)
   const containerRef = React.useRef<HTMLDivElement>(null)
@@ -50,9 +52,9 @@ export function DocumentDetail({ documentId, onBack }: DocumentDetailProps) {
   const [hoverNode, setHoverNode] = React.useState<any>(null)
   const [dimensions, setDimensions] = React.useState({ width: 800, height: 600 })
 
-  const { document: apiDoc, isLoading: docLoading, error: docError } = useDocument(documentId);
-  const { graphData, isLoading: graphLoading } = useDocumentGraph(documentId);
-  const { chunks, isLoading: chunksLoading } = useDocumentChunks(documentId);
+  const { document: apiDoc, isLoading: docLoading, error: docError } = useDocument(documentId, userId ?? undefined);
+  const { graphData, isLoading: graphLoading } = useDocumentGraph(documentId, userId ?? undefined);
+  const { chunks, isLoading: chunksLoading } = useDocumentChunks(documentId, userId ?? undefined);
 
   // Update dimensions on resize
   React.useEffect(() => {

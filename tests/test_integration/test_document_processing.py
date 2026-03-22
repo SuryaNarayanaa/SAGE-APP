@@ -2,15 +2,29 @@
 Integration tests for the full document processing pipeline.
 """
 
-import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
-from pathlib import Path
 import json
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from starlette.requests import Request
 
 from src.ingestion.orchestrator import IngestionOrchestrator
 from src.knowledge_graph.graph_builder import GraphBuilder
 from src.api.routes.ingest import process_document, ProcessRequest
 from src.ingestion.connectors.base import ParserResult, ParsedContent, ContentType
+
+
+def make_request() -> Request:
+    """Create a minimal Starlette request object for direct route tests."""
+
+    async def receive() -> dict[str, object]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    return Request(
+        {"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b""},
+        receive,
+    )
 
 
 @pytest.mark.asyncio
@@ -125,6 +139,7 @@ async def test_full_document_pipeline_success():
                     background_tasks = MagicMock()
 
                     response = await process_document(
+                        http_request=make_request(),
                         request=request,
                         background_tasks=background_tasks,
                         convex_client=mock_convex,

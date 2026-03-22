@@ -150,6 +150,7 @@ export function App() {
             isLoading={docsLoading && documents === undefined}
             error={docsError}
             onRefresh={() => { refreshDocs(); refreshStats(); }}
+            userId={userId}
           />
         } />
         <Route path="/documents/:documentId" element={

@@ -173,10 +173,9 @@ class Neo4jClient:
     ) -> list[SourceDocument]:
         """Get all documents ordered by creation time."""
         if user_id and user_id != "anonymous":
-            # Return documents for this user PLUS any public/anonymous documents
             query = """
             MATCH (d:SourceDocument)
-            WHERE d.user_id = $user_id OR d.user_id IS NULL OR d.user_id = 'anonymous'
+            WHERE d.user_id = $user_id
             RETURN d ORDER BY d.created_at DESC LIMIT $limit
             """
             params = {"user_id": user_id, "limit": limit}

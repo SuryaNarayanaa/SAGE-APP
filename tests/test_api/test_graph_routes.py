@@ -146,6 +146,7 @@ class TestDocumentGraphEndpoint:
             mock_doc.file_type = "pdf"
             mock_doc.chunk_count = 1
             mock_doc.entity_count = 1
+            mock_doc.user_id = "user123"
             mock_neo4j_client.get_document.return_value = mock_doc
 
             # Mock session run results
@@ -179,12 +180,24 @@ class TestDocumentGraphEndpoint:
             ]
             mock_neo4j_client.session.return_value = mock_session
 
-            response = await client.get("/graph/document/doc1")
+            response = await client.get("/graph/document/doc1?user_id=user123")
 
             assert response.status_code == 200
             data = response.json()
             assert len(data["nodes"]) > 0
             assert "links" in data
+
+    @pytest.mark.asyncio
+    async def test_get_document_graph_hidden_for_other_user(self, client, mock_neo4j_client):
+        """Test document graph is hidden from another user."""
+        with patch("src.api.routes.graph.neo4j_client", mock_neo4j_client):
+            mock_doc = MagicMock()
+            mock_doc.user_id = "owner123"
+            mock_neo4j_client.get_document.return_value = mock_doc
+
+            response = await client.get("/graph/document/doc1?user_id=user123")
+
+            assert response.status_code == 404
 
     @pytest.mark.asyncio
     async def test_get_entity_graph_success(self, client, mock_neo4j_client):

@@ -29,6 +29,36 @@ async function buildWebhookHeaders(payload: string): Promise<Record<string, stri
   };
 }
 
+async function buildInternalAuthHeaders(
+  userId: string,
+  workspaceId?: string,
+): Promise<Record<string, string>> {
+  const secret = process.env.WEBHOOK_SECRET?.trim();
+  if (!secret) {
+    throw new Error("WEBHOOK_SECRET is not configured");
+  }
+
+  const payload = `${userId}:${workspaceId ?? ""}`;
+  const data = new TextEncoder().encode(payload);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, data);
+  const hex = Array.from(new Uint8Array(signature))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  return {
+    "X-Sage-Internal-User": userId,
+    ...(workspaceId ? { "X-Sage-Internal-Workspace": workspaceId } : {}),
+    "X-Sage-Internal-Signature": hex,
+  };
+}
+
 // Type definitions for AI service responses
 interface ProcessUrlResponse {
   success: boolean;
@@ -78,11 +108,16 @@ export const triggerDocumentProcessing = action({
         if (!url) {
           throw new Error("URL not found in document metadata");
         }
+        const authHeaders = await buildInternalAuthHeaders(
+          document.userId,
+          document.workspaceId,
+        );
 
         const response: Response = await fetch(`${aiServiceUrl}/api/process-url`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            ...authHeaders,
           },
           body: JSON.stringify({
             url,
@@ -131,17 +166,17 @@ export const triggerDocumentProcessing = action({
         jobType: args.processingType || "full",
         progress: 0,
       });
+      const authHeaders = await buildInternalAuthHeaders(
+        document.userId,
+        document.workspaceId,
+      );
 
       // Call Python AI service with the file URL
-      const convexSiteUrl = process.env.CONVEX_SITE_URL?.trim()?.replace(/\/$/, "");
-      if (!convexSiteUrl) {
-        throw new Error("CONVEX_SITE_URL is not configured");
-      }
-
       const response = await fetch(`${aiServiceUrl}/api/process`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...authHeaders,
         },
         body: JSON.stringify({
           storage_id: document.storageId,
@@ -149,7 +184,6 @@ export const triggerDocumentProcessing = action({
           filename: document.filename,
           file_type: document.fileType,
           file_url: fileUrl,
-          callback_url: `${convexSiteUrl}/webhook/processing-complete`,
         }),
       });
 
@@ -200,11 +234,13 @@ export const queryAI = action({
   handler: async (_ctx, args) => {
     try {
       const aiServiceUrl = getAIServiceUrl();
+      const authHeaders = await buildInternalAuthHeaders(args.userId);
       // Call Python AI service for answer generation
       const response = await fetch(`${aiServiceUrl}/query/ask`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...authHeaders,
         },
         body: JSON.stringify({
           question: args.question,

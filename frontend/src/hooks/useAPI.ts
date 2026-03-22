@@ -311,11 +311,11 @@ export function useFileUpload() {
 }
 
 export function useUrlProcessing() {
-    const processUrl = async (url: string, _userId: string) => {
+    const processUrl = async (url: string, userId?: string) => {
         const response = await fetch(`${API_BASE_URL}/api/process-url`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url })
+            body: JSON.stringify({ url, user_id: userId })
         });
         
         if (!response.ok) {
@@ -329,7 +329,7 @@ export function useUrlProcessing() {
     return { processUrl };
 }
 
-export function useDocumentProcessing() {
+export function useDocumentProcessing(userId?: string) {
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -338,7 +338,7 @@ export function useDocumentProcessing() {
     setError(null);
     try {
       // Trigger reprocessing via the API if needed
-      const response = await fetch(`${API_BASE_URL}/api/status/${documentId}`);
+      const response = await fetch(`${API_BASE_URL}/api/status/${documentId}?user_id=${encodeURIComponent(userId ?? "")}`);
       if (response.ok) {
         return { success: true };
       } else {
@@ -357,7 +357,7 @@ export function useDocumentProcessing() {
     setIsProcessing(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/document/${documentId}`, {
+      const response = await fetch(`${API_BASE_URL}/api/document/${documentId}?user_id=${encodeURIComponent(userId ?? "")}`, {
         method: "DELETE",
       });
       if (response.ok) {
@@ -379,7 +379,7 @@ export function useDocumentProcessing() {
     setIsProcessing(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/documents/batch-delete`, {
+      const response = await fetch(`${API_BASE_URL}/api/documents/batch-delete?user_id=${encodeURIComponent(userId ?? "")}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ document_ids: documentIds }),
@@ -402,7 +402,7 @@ export function useDocumentProcessing() {
   return { processDocument, deleteDocument, deleteDocumentsBatch, isProcessing, error };
 }
 
-export function useDocument(documentId: string | undefined) {
+export function useDocument(documentId: string | undefined, userId?: string) {
   const [document, setDocument] = useState<any | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -415,7 +415,7 @@ export function useDocument(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/api/status/${documentId}`);
+        const response = await fetch(`${API_BASE_URL}/api/status/${documentId}?user_id=${encodeURIComponent(userId ?? "")}`);
         if (response.ok) {
           const data = await response.json();
           setDocument(data);
@@ -432,12 +432,12 @@ export function useDocument(documentId: string | undefined) {
     if (documentId) {
       fetchDocument();
     }
-  }, [documentId]);
+  }, [documentId, userId]);
 
   return { document, isLoading, error };
 }
 
-export function useDocumentGraph(documentId: string | undefined) {
+export function useDocumentGraph(documentId: string | undefined, userId?: string) {
   const [graphData, setGraphData] = useState<any | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -450,7 +450,7 @@ export function useDocumentGraph(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/graph/document/${documentId}?include_chunks=false&include_entities=true&max_nodes=100`);
+        const response = await fetch(`${API_BASE_URL}/graph/document/${documentId}?include_chunks=false&include_entities=true&max_nodes=100&user_id=${encodeURIComponent(userId ?? "")}`);
         if (response.ok) {
           const data = await response.json();
           setGraphData(data);
@@ -467,12 +467,12 @@ export function useDocumentGraph(documentId: string | undefined) {
     if (documentId) {
       fetchGraph();
     }
-  }, [documentId]);
+  }, [documentId, userId]);
 
   return { graphData, isLoading, error };
 }
 
-export function useDocumentChunks(documentId: string | undefined) {
+export function useDocumentChunks(documentId: string | undefined, userId?: string) {
   const [chunks, setChunks] = useState<any[] | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -485,7 +485,7 @@ export function useDocumentChunks(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/api/document/${documentId}/chunks`);
+        const response = await fetch(`${API_BASE_URL}/api/document/${documentId}/chunks?user_id=${encodeURIComponent(userId ?? "")}`);
         if (response.ok) {
           const data = await response.json();
           setChunks(data);
@@ -502,7 +502,7 @@ export function useDocumentChunks(documentId: string | undefined) {
     if (documentId) {
       fetchChunks();
     }
-  }, [documentId]);
+  }, [documentId, userId]);
 
   return { chunks, isLoading, error };
 }

@@ -17,6 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Re
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.settings import settings
+from ...middleware.auth import get_request_user_context
 
 # from ...ingestion.orchestrator import orchestrator  # Removed
 from ...ingestion.orchestrator import IngestionOrchestrator
@@ -29,6 +30,30 @@ from ..dependencies import get_convex_client, get_graph_builder, get_neo4j_clien
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["ingestion"])
+
+
+def _resolve_effective_user_id(request: Request, user_id: str | None = None) -> str | None:
+    """Resolve user ID from auth context when available."""
+    user_context = get_request_user_context(request)
+    if user_context:
+        return user_context.user_id
+    return user_id
+
+
+def _resolve_effective_workspace_id(
+    request: Request, workspace_id: str | None = None
+) -> str | None:
+    """Resolve workspace ID from auth context when available."""
+    user_context = get_request_user_context(request)
+    if user_context:
+        return user_context.workspace_id
+    return workspace_id
+
+
+def _ensure_document_access(document_user_id: str | None, user_id: str | None) -> None:
+    """Reject access when a scoped document belongs to another user."""
+    if user_id and document_user_id and document_user_id != user_id:
+        raise HTTPException(status_code=404, detail="Document not found")
 
 
 def _verify_webhook_signature(payload: str, signature: str | None) -> bool:
@@ -116,6 +141,7 @@ class BatchDeleteRequest(BaseModel):
 
 @router.post("/process", response_model=ProcessResponse)
 async def process_document(
+    http_request: Request,
     request: ProcessRequest,
     background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
@@ -131,11 +157,13 @@ async def process_document(
     Sends real-time progress updates to Convex during processing.
     """
     logger.info(f"Processing document: {request.filename}")
+    effective_user_id = _resolve_effective_user_id(http_request, request.user_id)
+    effective_workspace_id = _resolve_effective_workspace_id(http_request, request.workspace_id)
 
     # Check quotas if workspace_id is provided
-    if request.workspace_id:
+    if effective_workspace_id:
         quota = await convex_client.check_quota(
-            workspace_id=request.workspace_id, resource_type="documents", requested_quantity=1
+            workspace_id=effective_workspace_id, resource_type="documents", requested_quantity=1
         )
         if not quota.get("allowed", True):
             await convex_client.update_document_status(
@@ -192,9 +220,9 @@ async def process_document(
                         temp_path = temp_file.name
 
                 # Check storage quota if workspace_id provided
-                if request.workspace_id:
+                if effective_workspace_id:
                     storage_quota = await convex_client.check_quota(
-                        workspace_id=request.workspace_id,
+                        workspace_id=effective_workspace_id,
                         resource_type="storage",
                         requested_quantity=file_size,
                     )
@@ -245,6 +273,7 @@ async def process_document(
                 document_id=request.document_id,
                 filename=request.filename,
                 file_type=request.file_type,
+                user_id=effective_user_id,
             )
 
             await update_progress("processing", 90, "Building knowledge graph...")
@@ -274,15 +303,15 @@ async def process_document(
 
         finally:
             # Track usage
-            if request.workspace_id and request.user_id:
+            if effective_workspace_id and effective_user_id:
                 # Track document processing
                 file_size = (
                     os.path.getsize(temp_path) if temp_path and os.path.exists(temp_path) else 0
                 )
                 background_tasks.add_task(
                     convex_client.track_usage,
-                    user_id=request.user_id,
-                    workspace_id=request.workspace_id,
+                    user_id=effective_user_id,
+                    workspace_id=effective_workspace_id,
                     resource_type="documents",
                     action="process",
                     quantity=1,
@@ -293,8 +322,8 @@ async def process_document(
                 if file_size > 0:
                     background_tasks.add_task(
                         convex_client.track_usage,
-                        user_id=request.user_id,
-                        workspace_id=request.workspace_id,
+                        user_id=effective_user_id,
+                        workspace_id=effective_workspace_id,
                         resource_type="storage",
                         action="store",
                         quantity=file_size,
@@ -304,8 +333,8 @@ async def process_document(
                 # Track API call
                 background_tasks.add_task(
                     convex_client.track_usage,
-                    user_id=request.user_id,
-                    workspace_id=request.workspace_id,
+                    user_id=effective_user_id,
+                    workspace_id=effective_workspace_id,
                     resource_type="api_calls",
                     action="process_document",
                     quantity=1,
@@ -330,6 +359,7 @@ async def process_document(
 
 @router.post("/process-url", response_model=ProcessResponse)
 async def process_url(
+    http_request: Request,
     request: ProcessURLRequest,
     orchestrator: IngestionOrchestrator = Depends(get_orchestrator),
     graph_builder: GraphBuilder = Depends(get_graph_builder),
@@ -341,6 +371,7 @@ async def process_url(
     and builds the knowledge graph.
     """
     document_id = request.document_id or str(uuid.uuid4())
+    effective_user_id = _resolve_effective_user_id(http_request, request.user_id)
 
     try:
         # Parse the URL
@@ -355,7 +386,7 @@ async def process_url(
             document_id=document_id,
             filename=request.url,
             file_type=result.contents[0].content_type.value if result.contents else "web",
-            user_id=request.user_id,
+            user_id=effective_user_id,
         )
 
         return ProcessResponse(
@@ -454,7 +485,9 @@ async def process_file(
 
 @router.get("/status/{document_id}")
 async def get_processing_status(
+    request: Request,
     document_id: str,
+    user_id: Optional[str] = None,
     neo4j_client: Neo4jClient = Depends(get_neo4j_client),
 ) -> dict[str, Any]:
     """Get the processing status of a document."""
@@ -463,6 +496,9 @@ async def get_processing_status(
 
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
+
+        effective_user_id = _resolve_effective_user_id(request, user_id)
+        _ensure_document_access(document.user_id, effective_user_id)
 
         return {
             "document_id": document.id,
@@ -483,12 +519,21 @@ async def get_processing_status(
 
 @router.get("/document/{document_id}/chunks")
 async def get_document_chunks(
+    request: Request,
     document_id: str,
     limit: int = 100,
+    user_id: Optional[str] = None,
     neo4j_client: Neo4jClient = Depends(get_neo4j_client),
 ) -> list[dict[str, Any]]:
     """Get all chunks for a document."""
     try:
+        document = await neo4j_client.get_document(document_id)
+        if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+
+        effective_user_id = _resolve_effective_user_id(request, user_id)
+        _ensure_document_access(document.user_id, effective_user_id)
+
         chunks = await neo4j_client.get_chunks_by_document(document_id)
         # Limit chunks for performance
         chunks = chunks[:limit]
@@ -503,6 +548,8 @@ async def get_document_chunks(
             }
             for chunk in chunks
         ]
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"Failed to fetch chunks: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -510,13 +557,15 @@ async def get_document_chunks(
 
 @router.get("/documents")
 async def get_documents(
+    request: Request,
     user_id: Optional[str] = None,
     limit: int = 50,
     neo4j_client: Neo4jClient = Depends(get_neo4j_client),
 ) -> list[dict[str, Any]]:
     """Get all documents from the knowledge graph."""
     try:
-        documents = await neo4j_client.get_all_documents(user_id=user_id, limit=limit)
+        effective_user_id = _resolve_effective_user_id(request, user_id)
+        documents = await neo4j_client.get_all_documents(user_id=effective_user_id, limit=limit)
         return [
             {
                 "id": doc.id,
@@ -540,7 +589,9 @@ async def get_documents(
 
 @router.delete("/document/{document_id}")
 async def delete_document(
+    request: Request,
     document_id: str,
+    user_id: Optional[str] = None,
     convex_client: ConvexClient = Depends(get_convex_client),
     neo4j_client: Neo4jClient = Depends(get_neo4j_client),
 ) -> dict[str, Any]:
@@ -548,7 +599,10 @@ async def delete_document(
     try:
         # First, get the document to find its convex_document_id
         doc = await neo4j_client.get_document(document_id)
+        effective_user_id = _resolve_effective_user_id(request, user_id)
         convex_doc_id = doc.convex_document_id if doc else None
+        if doc:
+            _ensure_document_access(doc.user_id, effective_user_id)
 
         # Delete from Neo4j
         success = await neo4j_client.delete_document(document_id)
@@ -580,21 +634,26 @@ async def delete_document(
 
 @router.post("/documents/batch-delete")
 async def delete_documents_batch(
-    request: BatchDeleteRequest,
+    request: Request,
+    payload: BatchDeleteRequest,
+    user_id: Optional[str] = None,
     convex_client: ConvexClient = Depends(get_convex_client),
     neo4j_client: Neo4jClient = Depends(get_neo4j_client),
 ) -> dict[str, Any]:
     """Delete multiple documents and their associated data from Neo4j and Convex."""
     try:
+        effective_user_id = _resolve_effective_user_id(request, user_id)
         # First, get all documents to find their convex_document_ids
         convex_ids = []
-        for doc_id in request.document_ids:
+        for doc_id in payload.document_ids:
             doc = await neo4j_client.get_document(doc_id)
+            if doc:
+                _ensure_document_access(doc.user_id, effective_user_id)
             if doc and doc.convex_document_id:
                 convex_ids.append(doc.convex_document_id)
 
         # Delete from Neo4j
-        nodes_deleted = await neo4j_client.delete_documents_batch(request.document_ids)
+        nodes_deleted = await neo4j_client.delete_documents_batch(payload.document_ids)
 
         # Also delete from Convex
         convex_deleted = 0
@@ -607,7 +666,7 @@ async def delete_documents_batch(
 
         return {
             "success": True,
-            "message": f"Successfully deleted {len(request.document_ids)} documents",
+            "message": f"Successfully deleted {len(payload.document_ids)} documents",
             "nodes_deleted": nodes_deleted,
             "convex_deleted": convex_deleted,
         }

@@ -6,16 +6,25 @@ Provides data for react-force-graph visualization.
 import logging
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...knowledge_graph.entity_extractor import entity_extractor
 from ...knowledge_graph.graph_builder import graph_builder
 from ...knowledge_graph.models import EntityType
 from ...knowledge_graph.neo4j_client import neo4j_client
+from ...middleware.auth import get_request_user_context
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/graph", tags=["graph"])
+
+
+def _resolve_effective_user_id(request: Request, user_id: str | None = None) -> str | None:
+    """Resolve user ID from auth context when available."""
+    user_context = get_request_user_context(request)
+    if user_context:
+        return user_context.user_id
+    return user_id
 
 
 class GraphNode(BaseModel):
@@ -198,7 +207,9 @@ ENTITY_COLORS = {
 
 @router.get("/document/{document_id}", response_model=GraphData)
 async def get_document_graph(
+    request: Request,
     document_id: str,
+    user_id: Optional[str] = None,
     include_chunks: bool = Query(True, alias="includeChunks", description="Include chunk nodes"),
     include_entities: bool = Query(
         True, alias="includeEntities", description="Include entity nodes"
@@ -217,6 +228,9 @@ async def get_document_graph(
         # Get document
         document = await neo4j_client.get_document(document_id)
         if not document:
+            raise HTTPException(status_code=404, detail="Document not found")
+        effective_user_id = _resolve_effective_user_id(request, user_id)
+        if effective_user_id and document.user_id and document.user_id != effective_user_id:
             raise HTTPException(status_code=404, detail="Document not found")
 
         # Add document node

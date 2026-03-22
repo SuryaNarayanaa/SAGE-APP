@@ -26,6 +26,7 @@ from ..middleware.observability import (
     ObservabilityMiddleware,
     SecurityHeadersMiddleware,
 )
+from ..middleware.auth import APIKeyAuthMiddleware, get_request_user_context
 from ..middleware.rate_limit import (
     RateLimitMiddleware,
     RequestValidationMiddleware,
@@ -233,6 +234,10 @@ app.add_middleware(RequestValidationMiddleware)
 # Replaces basic RequestLoggingMiddleware with production-grade observability
 app.add_middleware(ObservabilityMiddleware)
 
+# API-key auth when enabled. Added after observability so request context is available
+# before route handlers while still allowing public endpoints when disabled.
+app.add_middleware(APIKeyAuthMiddleware)
+
 # Rate limiting
 app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 
@@ -409,7 +414,7 @@ async def get_stats() -> dict[str, Any]:
 
 
 @app.get("/workspace/stats", tags=["system"])
-async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
+async def get_workspace_stats(request: Request, user_id: str | None = None) -> dict[str, Any]:
     """
     Get comprehensive workspace statistics.
 
@@ -417,6 +422,8 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
     and other workspace data for the dashboard.
     """
     try:
+        auth_user = get_request_user_context(request)
+        effective_user_id = auth_user.user_id if auth_user else user_id
         stats = {
             "documents": {
                 "total": 0,
@@ -441,31 +448,31 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
         # Get document stats from Neo4j
         try:
             async with neo4j_client.session() as session:
+                scope_all_documents = not effective_user_id or effective_user_id == "anonymous"
                 # Document counts by status
                 where_clause = ""
                 params = {}
-                if user_id and user_id != "anonymous":
-                    where_clause = (
-                        "WHERE d.user_id = $user_id OR d.user_id IS NULL OR d.user_id = 'anonymous'"
-                    )
-                    params["user_id"] = user_id
+                if not scope_all_documents:
+                    where_clause = "WHERE d.user_id = $user_id"
+                    params["user_id"] = effective_user_id
 
                 doc_query = f"""
                 MATCH (d:SourceDocument)
                 {where_clause}
-                RETURN d.status as status, d.file_type as file_type, count(d) as count
+                RETURN d.id as document_id, d.status as status, d.file_type as file_type
                 """
                 result = await session.run(doc_query, **params)
                 total_docs = 0
                 by_status = {}
                 by_type = {}
+                document_ids: list[str] = []
                 async for record in result:
-                    count = record["count"]
                     status = record["status"] or "unknown"
                     file_type = record["file_type"] or "unknown"
-                    total_docs += count
-                    by_status[status] = by_status.get(status, 0) + count
-                    by_type[file_type] = by_type.get(file_type, 0) + count
+                    total_docs += 1
+                    by_status[status] = by_status.get(status, 0) + 1
+                    by_type[file_type] = by_type.get(file_type, 0) + 1
+                    document_ids.append(record["document_id"])
 
                 stats["documents"]["total"] = total_docs
                 stats["documents"]["by_status"] = by_status
@@ -474,9 +481,13 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
                 # Entity counts by type
                 entity_query = """
                 MATCH (e:Entity)
+                WHERE $document_ids IS NULL OR e.source_document_id IN $document_ids
                 RETURN e.entity_type as type, count(e) as count
                 """
-                result = await session.run(entity_query)
+                result = await session.run(
+                    entity_query,
+                    document_ids=None if scope_all_documents else document_ids,
+                )
                 total_entities = 0
                 by_type = {}
                 async for record in result:
@@ -489,14 +500,28 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
                 stats["entities"]["by_type"] = by_type
 
                 # Chunk count
-                chunk_query = "MATCH (c:ContentChunk) RETURN count(c) as count"
-                result = await session.run(chunk_query)
+                chunk_query = """
+                MATCH (c:ContentChunk)
+                WHERE $document_ids IS NULL OR c.document_id IN $document_ids
+                RETURN count(c) as count
+                """
+                result = await session.run(
+                    chunk_query,
+                    document_ids=None if scope_all_documents else document_ids,
+                )
                 record = await result.single()
                 stats["chunks"]["total"] = record["count"] if record else 0
 
                 # Relationship count
-                rel_query = "MATCH ()-[r]->() RETURN count(r) as count"
-                result = await session.run(rel_query)
+                rel_query = """
+                MATCH (c:ContentChunk)-[r]-()
+                WHERE $document_ids IS NULL OR c.document_id IN $document_ids
+                RETURN count(DISTINCT r) as count
+                """
+                result = await session.run(
+                    rel_query,
+                    document_ids=None if scope_all_documents else document_ids,
+                )
                 record = await result.single()
                 stats["relationships"]["total"] = record["count"] if record else 0
 
