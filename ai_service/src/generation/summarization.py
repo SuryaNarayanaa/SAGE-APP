@@ -175,7 +175,7 @@ class DocumentSummarizer:
             topics=topics,
             word_count=word_count,
             chunk_count=len(chunks),
-            summary_model=self.llm.model,
+            summary_model=getattr(self.llm, "openrouter_model", ""),
         )
 
     async def _generate_abstractive(self, content: str, length: int = None) -> str:

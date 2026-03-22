@@ -2,94 +2,283 @@
 Unit tests for retrieval and generation modules.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.generation.synthesizer import AnswerSynthesizer
-from src.knowledge_graph.models import ContentChunk
-from src.retrieval.hybrid_retriever import HybridRetriever, RetrievalSource
+from src.knowledge_graph.models import ContentChunk, Entity, EntityType
+from src.retrieval.hybrid_retriever import (
+    HybridRetriever,
+    HybridSearchResult,
+    RetrievalSource,
+    RetrievedContext,
+)
 
 
 class TestHybridRetriever:
     """Tests for HybridRetriever."""
 
     @pytest.fixture
-    def retriever(self):
+    def lexical_retriever(self):
+        """Create mock lexical retriever."""
+        retriever = MagicMock()
+        retriever.search = AsyncMock(
+            return_value=[
+                MagicMock(
+                    chunk=ContentChunk(
+                        id="l1",
+                        content="Paris headquarters code FR-75 exact match",
+                        embedding=[],
+                        document_id="d0",
+                        chunk_index=0,
+                    ),
+                    score=7.5,
+                    document_id="d0",
+                )
+            ]
+        )
+        return retriever
+
+    @pytest.fixture
+    def vector_retriever(self):
+        """Create mock vector retriever."""
+        retriever = MagicMock()
+        retriever.search = AsyncMock(
+            return_value=[
+                MagicMock(
+                    chunk=ContentChunk(
+                        id="c1",
+                        content="Vector match",
+                        embedding=[],
+                        document_id="d1",
+                        chunk_index=0,
+                    ),
+                    score=0.9,
+                    document_id="d1",
+                )
+            ]
+        )
+        return retriever
+
+    @pytest.fixture
+    def graph_retriever(self):
+        """Create mock graph retriever."""
+        retriever = MagicMock()
+        retriever.search_by_entity = AsyncMock(
+            return_value=MagicMock(
+                chunks=[
+                    ContentChunk(
+                        id="g1",
+                        content="Graph match",
+                        embedding=[],
+                        document_id="d2",
+                        chunk_index=0,
+                    )
+                ],
+                entities=[Entity(id="e1", name="Paris", entity_type=EntityType.LOCATION)],
+            )
+        )
+        return retriever
+
+    @pytest.fixture
+    def web_retriever(self):
+        """Create mock web retriever."""
+        retriever = MagicMock()
+        retriever.is_configured = True
+        retriever.search = AsyncMock(
+            return_value=MagicMock(
+                answer="Web answer",
+                results=[
+                    MagicMock(
+                        title="Paris",
+                        url="https://example.com/paris",
+                        content="Paris web result",
+                        score=0.8,
+                        published_date="2026-01-01",
+                    )
+                ],
+            )
+        )
+        return retriever
+
+    @pytest.fixture
+    def processor(self):
+        """Create mock query processor."""
+        mock_processor = MagicMock()
+        mock_processor.process_query = AsyncMock(
+            return_value={
+                "original": "Where is Paris?",
+                "alternatives": ["Paris location"],
+                "keywords": ["paris", "location"],
+                "entities": ["Paris"],
+                "classification": {"intent": "factual"},
+            }
+        )
+        mock_processor.rerank_results = AsyncMock(
+            side_effect=lambda query, results, top_k=10: [
+                MagicMock(
+                    content=item["content"],
+                    original_score=item["score"],
+                    rerank_score=item["score"] + 0.05,
+                    final_score=item["score"] + 0.05,
+                    metadata=item["metadata"],
+                )
+                for item in results[:top_k]
+            ]
+        )
+        return mock_processor
+
+    @pytest.fixture
+    def retriever(
+        self,
+        lexical_retriever,
+        vector_retriever,
+        graph_retriever,
+        web_retriever,
+        processor,
+    ):
         """Create test retriever."""
         return HybridRetriever(
-            vector_retriever=AsyncMock(),
-            graph_retriever=AsyncMock(),
-            web_retriever=AsyncMock(),
+            lexical_retriever=lexical_retriever,
+            vector_retriever=vector_retriever,
+            graph_retriever=graph_retriever,
+            web_retriever=web_retriever,
+            processor=processor,
         )
 
     @pytest.mark.asyncio
-    async def test_search_combinations(self, retriever):
+    async def test_search_combinations(self, retriever, graph_retriever, web_retriever):
         """Test search with different enabled sources."""
-        # Setup mocks
-        retriever.vector_retriever.search.return_value = [
-            MagicMock(
-                chunk=ContentChunk(
-                    id="c1", content="Vector match", embedding=[], document_id="d1", chunk_index=0
-                ),
-                score=0.9,
-            )
-        ]
-        retriever.graph_retriever.search.return_value = []
-        retriever.web_retriever.search.return_value = MagicMock(results=[])
-
-        # Test vector only
-        results = await retriever.search("query", sources=[RetrievalSource.VECTOR])
-        assert len(results.results) == 1
-        assert results.results[0].source == RetrievalSource.VECTOR
-        retriever.graph_retriever.search.assert_not_called()
-
-        # Test all sources
-        await retriever.search(
-            "query", sources=[RetrievalSource.VECTOR, RetrievalSource.GRAPH, RetrievalSource.WEB]
+        results = await retriever.search(
+            "query",
+            use_lexical=False,
+            use_vector=True,
+            use_graph=False,
+            use_web=False,
         )
-        retriever.graph_retriever.search.assert_called()
-        retriever.web_retriever.search.assert_called()
+
+        assert len(results.contexts) == 1
+        assert results.contexts[0].source == RetrievalSource.VECTOR
+        graph_retriever.search_by_entity.assert_not_called()
+        web_retriever.search.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_search_includes_lexical_source(self, retriever):
+        """Test hybrid search includes lexical candidates by default."""
+        results = await retriever.search("Paris FR-75", use_graph=False, use_web=False, top_k=5)
+
+        assert any(ctx.source == RetrievalSource.LEXICAL for ctx in results.contexts)
+        lexical_context = next(ctx for ctx in results.contexts if ctx.source == RetrievalSource.LEXICAL)
+        assert lexical_context.document_id == "d0"
+        assert lexical_context.metadata["retrieval_source"] == "lexical"
+
+    @pytest.mark.asyncio
+    async def test_neural_search_uses_entity_hints_and_web_toggle(
+        self, retriever, graph_retriever, web_retriever
+    ):
+        """Test neural search uses entity hints and respects web toggle."""
+        results = await retriever.search_neural(
+            "Where is Paris?",
+            expand=True,
+            rerank=True,
+            use_web=False,
+            top_k=3,
+        )
+
+        assert results.contexts
+        graph_retriever.search_by_entity.assert_called()
+        first_call = graph_retriever.search_by_entity.call_args_list[0]
+        assert first_call.kwargs["entity_name"] == "Paris"
+        web_retriever.search.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_deduplicate_keeps_distinct_support(self, retriever):
+        """Test dedupe keeps non-identical chunks that share some vocabulary."""
+        contexts = [
+            RetrievedContext(
+                content="Paris is the capital of France.",
+                source=RetrievalSource.VECTOR,
+                score=0.9,
+                chunk_id="c1",
+            ),
+            RetrievedContext(
+                content="Paris is the capital of France and a major European city.",
+                source=RetrievalSource.GRAPH,
+                score=0.85,
+                chunk_id="c2",
+            ),
+        ]
+
+        deduped = retriever._deduplicate_and_rank(contexts, top_k=5)
+        assert len(deduped) == 2
 
 
 class TestAnswerSynthesizer:
     """Tests for AnswerSynthesizer."""
 
     @pytest.fixture
-    def synthesizer(self):
+    def llm(self):
+        """Create mock LLM."""
+        mock_llm = MagicMock()
+        mock_llm.generate = AsyncMock(
+            return_value=MagicMock(
+                content="Paris is the capital of France [1]. It has a population of roughly 2M [2].",
+                model="test-model",
+            )
+        )
+        return mock_llm
+
+    @pytest.fixture
+    def synthesizer(self, llm):
         """Create synthesizer."""
-        return AnswerSynthesizer()
+        return AnswerSynthesizer(llm=llm)
 
     @pytest.mark.asyncio
-    async def test_synthesize_with_citations(self, synthesizer):
-        """Test answer generation with citation parsing."""
+    async def test_synthesize_with_grounded_citations(self, synthesizer):
+        """Test answer generation with citation grounding metadata."""
+        search_result = HybridSearchResult(
+            query="Where is Paris?",
+            contexts=[
+                RetrievedContext(
+                    content="Paris is the capital of France.",
+                    source=RetrievalSource.VECTOR,
+                    score=0.9,
+                    document_id="d1",
+                    chunk_id="c1",
+                    metadata={"original_score": 0.9},
+                ),
+                RetrievedContext(
+                    content="It has a population of roughly 2M people.",
+                    source=RetrievalSource.WEB,
+                    score=0.8,
+                    url="https://example.com/paris",
+                    metadata={"title": "Paris", "original_score": 0.8, "rerank_score": 0.88},
+                ),
+            ],
+            web_answer="Web answer",
+        )
 
-        # Mock retrieved context
-        context = [
-            MagicMock(
-                content="Paris is the capital of France.",
-                source=RetrievalSource.VECTOR,
-                score=0.9,
-                document_id="d1",
-            ),
-            MagicMock(
-                content="It has a population of 2M.",
-                source=RetrievalSource.WEB,
-                score=0.8,
-                url="http://paris.com",
-            ),
-        ]
+        response = await synthesizer.synthesize("Where is Paris?", search_result)
 
-        # Mock LLM response with citations
-        llm_response = "Paris is the capital of France [1]. It has 2M people [2]."
+        assert response.answer.startswith("Paris is the capital of France")
+        assert response.grounded is True
+        assert response.answer_mode == "grounded"
+        assert len(response.citations) == 2
+        assert response.citations[0].document_id == "d1"
+        assert response.citations[1].url == "https://example.com/paris"
+        assert response.citations[1].source_title == "Paris"
+        assert response.citations[1].rerank_score == pytest.approx(0.88)
 
-        with patch("src.generation.synthesizer.llm_client") as mock_llm:
-            mock_llm.generate.return_value = MagicMock(content=llm_response)
+    @pytest.mark.asyncio
+    async def test_synthesize_returns_no_support_in_strict_mode(self, synthesizer):
+        """Test strict grounding returns no-support answer without context."""
+        response = await synthesizer.synthesize(
+            "Unknown question",
+            HybridSearchResult(query="Unknown question"),
+            strict_grounding=True,
+        )
 
-            response = await synthesizer.synthesize("Where is Paris?", context)
-
-            assert response.answer == llm_response
-            assert len(response.citations) == 2
-            assert response.citations[0].index == 1
-            assert response.citations[0].document_id == "d1"
-            assert response.citations[1].url == "http://paris.com"
+        assert response.grounded is False
+        assert response.answer_mode == "no_support"
+        assert response.citations == []

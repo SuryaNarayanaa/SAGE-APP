@@ -374,6 +374,7 @@ async def get_config() -> dict[str, Any]:
             "vector_top_k": settings.vector_search_top_k,
             "graph_depth": settings.graph_search_depth,
             "hybrid_weights": {
+                "lexical": settings.hybrid_weight_lexical,
                 "vector": settings.hybrid_weight_vector,
                 "graph": settings.hybrid_weight_graph,
                 "web": settings.hybrid_weight_web,

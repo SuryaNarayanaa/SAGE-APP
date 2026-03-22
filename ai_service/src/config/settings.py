@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     # Retrieval Configuration
     vector_search_top_k: int = Field(default=10, description="Number of results for vector search")
     graph_search_depth: int = Field(default=2, description="Depth for graph traversal")
+    hybrid_weight_lexical: float = Field(
+        default=0.35, description="Weight for lexical search in hybrid"
+    )
     hybrid_weight_vector: float = Field(
         default=0.5, description="Weight for vector search in hybrid"
     )
@@ -151,6 +154,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        extra="ignore",
     )
 
 

@@ -13,10 +13,12 @@ from ..retrieval.hybrid_retriever import (
     RetrievalSource,
     RetrievedContext,
 )
+from ..utils.cache import cache_manager
 from .llm_client import LLMClient, llm_client
 from .prompts import format_rag_prompt
 
 logger = logging.getLogger(__name__)
+ROUGH_CHARS_PER_TOKEN = 4
 
 
 @dataclass
@@ -34,6 +36,10 @@ class Citation:
     timestamp_start: Optional[float] = None
     timestamp_end: Optional[float] = None
     url: Optional[str] = None
+    source_score: float = 0.0
+    rerank_score: Optional[float] = None
+    source_title: Optional[str] = None
+    support_span: Optional[str] = None
 
     # Additional metadata
     metadata: dict = field(default_factory=dict)
@@ -50,6 +56,10 @@ class Citation:
             "timestamp_start": self.timestamp_start,
             "timestamp_end": self.timestamp_end,
             "url": self.url,
+            "source_score": self.source_score,
+            "rerank_score": self.rerank_score,
+            "source_title": self.source_title,
+            "support_span": self.support_span,
         }
 
 
@@ -69,6 +79,8 @@ class SynthesizedAnswer:
 
     # Web augmentation
     web_answer: Optional[str] = None
+    answer_mode: str = "grounded"
+    grounded: bool = True
 
     def to_dict(self) -> dict:
         """Convert to dictionary for API response."""
@@ -81,6 +93,8 @@ class SynthesizedAnswer:
             "generation_time_ms": self.generation_time_ms,
             "context_used": self.context_used,
             "web_answer": self.web_answer,
+            "answer_mode": self.answer_mode,
+            "grounded": self.grounded,
         }
 
 
@@ -114,6 +128,7 @@ class AnswerSynthesizer:
         search_result: HybridSearchResult,
         max_contexts: int = 10,
         include_web_answer: bool = True,
+        strict_grounding: bool = True,
         user_openrouter_key: Optional[str] = None,
         user_model: Optional[str] = None,
     ) -> SynthesizedAnswer:
@@ -134,12 +149,39 @@ class AnswerSynthesizer:
         import time
 
         start_time = time.time()
+        cache_model = user_model or getattr(self.llm, "openrouter_model", "default")
 
         # Prepare context and build citation mapping
-        context_text, citations = self._prepare_context(search_result.contexts[:max_contexts])
+        contexts = self._select_contexts(search_result.contexts, max_contexts)
+        context_ids = [ctx.chunk_id or ctx.url or f"{ctx.source.value}:{idx}" for idx, ctx in enumerate(contexts)]
+        cached = await cache_manager.answers.get(question, context_ids, cache_model)
+        if cached:
+            return SynthesizedAnswer(
+                question=cached["question"],
+                answer=cached["answer"],
+                citations=[Citation(**citation) for citation in cached.get("citations", [])],
+                confidence=cached.get("confidence", 0.0),
+                model=cached.get("model", cache_model),
+                generation_time_ms=cached.get("generation_time_ms", 0.0),
+                context_used=cached.get("context_used", len(contexts)),
+                web_answer=cached.get("web_answer"),
+                answer_mode=cached.get("answer_mode", "grounded"),
+                grounded=cached.get("grounded", True),
+            )
+        context_text, citations = self._prepare_context(contexts)
 
         if not context_text.strip():
-            # If no context, try to answer generally but with a disclaimer
+            if strict_grounding:
+                return SynthesizedAnswer(
+                    question=question,
+                    answer="I couldn't find grounded support for this answer in the indexed workspace sources.",
+                    confidence=0.0,
+                    context_used=0,
+                    answer_mode="no_support",
+                    grounded=False,
+                    web_answer=search_result.web_answer if include_web_answer else None,
+                )
+
             try:
                 response = await self.llm.generate(
                     prompt=f"Answer the following user question. Note that no specific document context was found for this query.\n\nUser Question: {question}",
@@ -154,6 +196,8 @@ class AnswerSynthesizer:
                     confidence=0.1,
                     context_used=0,
                     model=response.model,
+                    answer_mode="no_support",
+                    grounded=False,
                 )
             except Exception as e:
                 logger.error(f"General answer synthesis failed: {e}")
@@ -162,6 +206,8 @@ class AnswerSynthesizer:
                     answer="I couldn't find relevant information in your documents and encountered an error trying to answer generally.",
                     confidence=0.0,
                     context_used=0,
+                    answer_mode="no_support",
+                    grounded=False,
                 )
 
         # Format prompt
@@ -179,22 +225,44 @@ class AnswerSynthesizer:
 
             # Extract used citations from answer
             used_citations = self._extract_used_citations(response.content, citations)
+            grounded = bool(used_citations)
+            answer_mode = "grounded" if grounded else "partial_grounded"
 
             # Calculate confidence based on citation count and source diversity
             confidence = self._calculate_confidence(used_citations, search_result)
 
             generation_time = (time.time() - start_time) * 1000
 
-            return SynthesizedAnswer(
+            synthesized = SynthesizedAnswer(
                 question=question,
                 answer=response.content,
                 citations=used_citations,
                 confidence=confidence,
                 model=response.model,
                 generation_time_ms=generation_time,
-                context_used=len(search_result.contexts[:max_contexts]),
+                context_used=len(contexts),
                 web_answer=search_result.web_answer if include_web_answer else None,
+                answer_mode=answer_mode,
+                grounded=grounded,
             )
+            await cache_manager.answers.set(
+                question,
+                context_ids,
+                synthesized.model or cache_model,
+                {
+                    "question": synthesized.question,
+                    "answer": synthesized.answer,
+                    "citations": [citation.__dict__ for citation in synthesized.citations],
+                    "confidence": synthesized.confidence,
+                    "model": synthesized.model,
+                    "generation_time_ms": synthesized.generation_time_ms,
+                    "context_used": synthesized.context_used,
+                    "web_answer": synthesized.web_answer,
+                    "answer_mode": synthesized.answer_mode,
+                    "grounded": synthesized.grounded,
+                },
+            )
+            return synthesized
 
         except Exception as e:
             logger.error(f"Answer synthesis failed: {e}")
@@ -202,7 +270,26 @@ class AnswerSynthesizer:
                 question=question,
                 answer=f"I encountered an error generating the answer: {str(e)}",
                 confidence=0.0,
+                answer_mode="no_support",
+                grounded=False,
             )
+
+    def _select_contexts(
+        self, contexts: list[RetrievedContext], max_contexts: int
+    ) -> list[RetrievedContext]:
+        """Select contexts under both count and rough token budgets."""
+        selected: list[RetrievedContext] = []
+        token_budget = self.max_context_tokens
+        used_tokens = 0
+
+        for ctx in contexts[:max_contexts]:
+            estimated_tokens = max(len(ctx.content) // ROUGH_CHARS_PER_TOKEN, 1)
+            if selected and used_tokens + estimated_tokens > token_budget:
+                break
+            selected.append(ctx)
+            used_tokens += estimated_tokens
+
+        return selected
 
     def _prepare_context(self, contexts: list[RetrievedContext]) -> tuple[str, list[Citation]]:
         """
@@ -243,6 +330,10 @@ class AnswerSynthesizer:
                 timestamp_start=ctx.timestamp_start,
                 timestamp_end=ctx.timestamp_end,
                 url=ctx.url,
+                source_score=ctx.source_score,
+                rerank_score=ctx.rerank_score,
+                source_title=ctx.metadata.get("title"),
+                support_span=ctx.content[:200],
                 metadata=ctx.metadata,
             )
             citations.append(citation)
@@ -260,21 +351,57 @@ class AnswerSynthesizer:
         Returns:
             List of used citations
         """
-        # Find citation markers in answer
         citation_pattern = r"\[(\d+)\]"
-        used_indices = set()
+        answer_sentences = self._split_sentences(answer)
+        cited_by_index: dict[int, Citation] = {}
 
-        for match in re.finditer(citation_pattern, answer):
-            try:
-                index = int(match.group(1))
-                used_indices.add(index)
-            except ValueError:
+        for sentence in answer_sentences:
+            indices = []
+            for match in re.finditer(citation_pattern, sentence):
+                try:
+                    indices.append(int(match.group(1)))
+                except ValueError:
+                    continue
+
+            if not indices:
                 continue
 
-        # Filter to used citations
-        used_citations = [c for c in all_citations if c.index in used_indices]
+            support_sentence = re.sub(citation_pattern, "", sentence).strip()
+            if not support_sentence:
+                continue
 
-        return used_citations
+            for citation in all_citations:
+                if citation.index not in indices:
+                    continue
+                if self._sentence_supported_by_citation(support_sentence, citation):
+                    updated = Citation(**citation.__dict__)
+                    updated.support_span = support_sentence[:200]
+                    cited_by_index[citation.index] = updated
+
+        return [cited_by_index[idx] for idx in sorted(cited_by_index)]
+
+    def _split_sentences(self, text: str) -> list[str]:
+        """Split answer text into coarse sentences."""
+        parts = re.split(r"(?<=[.!?])\s+", text.strip())
+        return [part.strip() for part in parts if part.strip()]
+
+    def _sentence_supported_by_citation(self, sentence: str, citation: Citation) -> bool:
+        """Check whether an answer sentence overlaps sufficiently with citation support."""
+        sentence_words = {
+            word
+            for word in re.findall(r"\b\w+\b", sentence.lower())
+            if len(word) > 3 and word not in {"that", "this", "with", "from", "have"}
+        }
+        citation_words = {
+            word
+            for word in re.findall(r"\b\w+\b", citation.content_snippet.lower())
+            if len(word) > 3
+        }
+        if not sentence_words:
+            return True
+        overlap = len(sentence_words & citation_words)
+        required = max(1, min(3, len(sentence_words) // 2))
+        return overlap >= required
 
     def _calculate_confidence(
         self, used_citations: list[Citation], search_result: HybridSearchResult
