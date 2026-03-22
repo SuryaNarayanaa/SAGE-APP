@@ -134,6 +134,10 @@ class ContentChunk(BaseModel):
     # Metadata
     char_count: int = 0
     word_count: int = 0
+    embedding_provider: Optional[str] = None
+    embedding_model: Optional[str] = None
+    embedding_dimensions: Optional[int] = None
+    embedding_version: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.now)
 
 

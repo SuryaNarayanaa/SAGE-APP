@@ -298,7 +298,8 @@ class AnswerSynthesizer:
         Returns:
             Tuple of (formatted_context, citation_list)
         """
-        context_parts = []
+        workspace_parts = []
+        web_parts = []
         citations = []
 
         for i, ctx in enumerate(contexts):
@@ -317,7 +318,11 @@ class AnswerSynthesizer:
                 seconds = int(ctx.timestamp_start % 60)
                 source_label += f" (Time: {minutes}:{seconds:02d})"
 
-            context_parts.append(f"{source_label}:\n{ctx.content}")
+            formatted_context = f"{source_label}:\n{ctx.content}"
+            if ctx.source == RetrievalSource.WEB:
+                web_parts.append(formatted_context)
+            else:
+                workspace_parts.append(formatted_context)
 
             # Create citation
             citation = Citation(
@@ -338,7 +343,13 @@ class AnswerSynthesizer:
             )
             citations.append(citation)
 
-        return "\n\n".join(context_parts), citations
+        grouped_sections = []
+        if workspace_parts:
+            grouped_sections.append("WORKSPACE SOURCES:\n" + "\n\n".join(workspace_parts))
+        if web_parts:
+            grouped_sections.append("WEB SOURCES:\n" + "\n\n".join(web_parts))
+
+        return "\n\n".join(grouped_sections), citations
 
     def _extract_used_citations(self, answer: str, all_citations: list[Citation]) -> list[Citation]:
         """

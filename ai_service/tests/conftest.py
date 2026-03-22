@@ -94,6 +94,8 @@ def mock_settings():
 
         embedding_model: str = "all-MiniLM-L6-v2"
         embedding_dimensions: int = 384
+        embedding_backend: str = "local"
+        embedding_version: str = "test-v1"
 
         tavily_api_key: str = "test_key"
 
@@ -122,6 +124,7 @@ def mock_settings():
         hybrid_weight_vector: float = 0.5
         hybrid_weight_graph: float = 0.3
         hybrid_weight_web: float = 0.2
+        hybrid_fusion_k: int = 60
 
     return MockSettings()
 

@@ -62,6 +62,14 @@ class Settings(BaseSettings):
         default="all-MiniLM-L6-v2", description="Sentence transformer model (local fallback)"
     )
     embedding_dimensions: int = Field(default=384, description="Embedding vector dimensions")
+    embedding_backend: str = Field(
+        default="auto",
+        description="Embedding backend selection: 'auto', 'jina', or 'local'",
+    )
+    embedding_version: str = Field(
+        default="v1",
+        description="Logical embedding index version used for chunk/query compatibility checks",
+    )
 
     # Tavily Web Search
     tavily_api_key: str = Field(default="", description="Tavily API key for web search")
@@ -135,6 +143,10 @@ class Settings(BaseSettings):
     )
     hybrid_weight_graph: float = Field(default=0.3, description="Weight for graph search in hybrid")
     hybrid_weight_web: float = Field(default=0.2, description="Weight for web search in hybrid")
+    hybrid_fusion_k: int = Field(
+        default=60,
+        description="Reciprocal Rank Fusion constant; higher values reduce early-rank dominance",
+    )
 
     # Similarity and Confidence Thresholds
     similarity_threshold: float = Field(

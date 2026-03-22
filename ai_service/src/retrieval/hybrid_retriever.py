@@ -6,6 +6,7 @@ Merges results from lexical, vector, graph, and web search.
 import asyncio
 import json
 import logging
+from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -139,6 +140,7 @@ class HybridRetriever:
         self.vector_weight = vector_weight or settings.hybrid_weight_vector
         self.graph_weight = graph_weight or settings.hybrid_weight_graph
         self.web_weight = web_weight or settings.hybrid_weight_web
+        self.fusion_k = settings.hybrid_fusion_k
 
     async def search(
         self,
@@ -181,7 +183,7 @@ class HybridRetriever:
             return self._deserialize_result(cached)
 
         result = HybridSearchResult(query=query)
-        all_contexts = []
+        source_contexts: dict[RetrievalSource, list[RetrievedContext]] = defaultdict(list)
 
         # Lexical search
         if use_lexical:
@@ -209,7 +211,7 @@ class HybridRetriever:
                             "retrieval_source": RetrievalSource.LEXICAL.value,
                         },
                     )
-                    all_contexts.append(ctx)
+                    source_contexts[RetrievalSource.LEXICAL].append(ctx)
             except Exception as e:
                 logger.error(f"Lexical search failed: {e}")
 
@@ -236,7 +238,7 @@ class HybridRetriever:
                             "retrieval_source": RetrievalSource.VECTOR.value,
                         },
                     )
-                    all_contexts.append(ctx)
+                    source_contexts[RetrievalSource.VECTOR].append(ctx)
             except Exception as e:
                 logger.error(f"Vector search failed: {e}")
 
@@ -269,7 +271,7 @@ class HybridRetriever:
                                 "retrieval_source": RetrievalSource.GRAPH.value,
                             },
                         )
-                        all_contexts.append(ctx)
+                        source_contexts[RetrievalSource.GRAPH].append(ctx)
 
                     result.entities.extend(graph_results.entities)
             except Exception as e:
@@ -296,12 +298,13 @@ class HybridRetriever:
                             "retrieval_source": RetrievalSource.WEB.value,
                         },
                     )
-                    all_contexts.append(ctx)
+                    source_contexts[RetrievalSource.WEB].append(ctx)
             except Exception as e:
                 logger.error(f"Web search failed: {e}")
 
-        # Deduplicate and rank
-        result.contexts = self._deduplicate_and_rank(all_contexts, top_k)
+        # Fuse source-ranked candidates using Reciprocal Rank Fusion (RRF)
+        fused_contexts = self._fuse_ranked_contexts(source_contexts)
+        result.contexts = self._deduplicate_and_rank(fused_contexts, top_k)
 
         # Deduplicate entities
         unique_entities = {e.id: e for e in result.entities}
@@ -309,7 +312,7 @@ class HybridRetriever:
 
         logger.info(
             f"Hybrid search completed: {len(result.contexts)} contexts, "
-            f"{len(result.entities)} entities"
+            f"{len(result.entities)} entities using rrf fusion"
         )
 
         await cache_manager.queries.set(
@@ -319,6 +322,95 @@ class HybridRetriever:
             cache_filters,
         )
         return result
+
+    def _candidate_key(self, context: RetrievedContext) -> str:
+        """Build a stable identity key for a retrieved context."""
+        if context.chunk_id:
+            return f"chunk:{context.chunk_id}"
+        if context.url:
+            return f"url:{context.url}"
+        normalized = " ".join(context.content.lower().split())
+        return f"text:{normalized[:300]}"
+
+    def _source_weight(self, source: RetrievalSource) -> float:
+        """Return the configured source weight for fusion."""
+        if source == RetrievalSource.LEXICAL:
+            return self.lexical_weight
+        if source == RetrievalSource.VECTOR:
+            return self.vector_weight
+        if source == RetrievalSource.GRAPH:
+            return self.graph_weight
+        return self.web_weight
+
+    def _fuse_ranked_contexts(
+        self, source_contexts: dict[RetrievalSource, list[RetrievedContext]]
+    ) -> list[RetrievedContext]:
+        """Fuse per-source ranked candidates with weighted Reciprocal Rank Fusion."""
+        if not source_contexts:
+            return []
+
+        fused_by_key: dict[str, RetrievedContext] = {}
+
+        for source, contexts in source_contexts.items():
+            source_weight = self._source_weight(source)
+            for rank, context in enumerate(contexts, start=1):
+                candidate_key = self._candidate_key(context)
+                rank_score = source_weight / (self.fusion_k + rank)
+
+                context.metadata = {
+                    **context.metadata,
+                    "source_rank": rank,
+                    "source_weight": source_weight,
+                    "fusion_strategy": "rrf",
+                }
+
+                if candidate_key not in fused_by_key:
+                    fused_by_key[candidate_key] = RetrievedContext(
+                        content=context.content,
+                        source=context.source,
+                        score=rank_score,
+                        metadata={
+                            **context.metadata,
+                            "matched_sources": [source.value],
+                            "rrf_score": rank_score,
+                            "rrf_contributions": {source.value: rank_score},
+                        },
+                        document_id=context.document_id,
+                        chunk_id=context.chunk_id,
+                        page_number=context.page_number,
+                        timestamp_start=context.timestamp_start,
+                        timestamp_end=context.timestamp_end,
+                        url=context.url,
+                    )
+                    continue
+
+                fused = fused_by_key[candidate_key]
+                fused.score += rank_score
+                contributions = dict(fused.metadata.get("rrf_contributions", {}))
+                contributions[source.value] = rank_score
+                matched_sources = set(fused.metadata.get("matched_sources", []))
+                matched_sources.add(source.value)
+
+                # Prefer the highest source score metadata for citation display.
+                if context.source_score > fused.source_score:
+                    fused.content = context.content
+                    fused.source = context.source
+                    fused.document_id = context.document_id
+                    fused.chunk_id = context.chunk_id
+                    fused.page_number = context.page_number
+                    fused.timestamp_start = context.timestamp_start
+                    fused.timestamp_end = context.timestamp_end
+                    fused.url = context.url
+
+                fused.metadata.update(
+                    {
+                        "matched_sources": sorted(matched_sources),
+                        "rrf_score": fused.score,
+                        "rrf_contributions": contributions,
+                    }
+                )
+
+        return sorted(fused_by_key.values(), key=lambda ctx: ctx.score, reverse=True)
 
     def _deduplicate_and_rank(
         self, contexts: list[RetrievedContext], top_k: int

@@ -213,6 +213,38 @@ class TestHybridRetriever:
         deduped = retriever._deduplicate_and_rank(contexts, top_k=5)
         assert len(deduped) == 2
 
+    def test_rrf_merges_same_chunk_across_sources(self, retriever):
+        """Test RRF fusion merges the same chunk retrieved by multiple sources."""
+        lexical = RetrievedContext(
+            content="Paris exact lexical hit",
+            source=RetrievalSource.LEXICAL,
+            score=1.0,
+            chunk_id="shared-chunk",
+            document_id="d1",
+            metadata={"original_score": 7.5, "retrieval_source": "lexical"},
+        )
+        vector = RetrievedContext(
+            content="Paris exact lexical hit",
+            source=RetrievalSource.VECTOR,
+            score=0.8,
+            chunk_id="shared-chunk",
+            document_id="d1",
+            metadata={"original_score": 0.92, "retrieval_source": "vector"},
+        )
+
+        fused = retriever._fuse_ranked_contexts(
+            {
+                RetrievalSource.LEXICAL: [lexical],
+                RetrievalSource.VECTOR: [vector],
+            }
+        )
+
+        assert len(fused) == 1
+        assert fused[0].metadata["fusion_strategy"] == "rrf"
+        assert fused[0].metadata["matched_sources"] == ["lexical", "vector"]
+        assert fused[0].metadata["rrf_contributions"]["lexical"] > 0
+        assert fused[0].metadata["rrf_contributions"]["vector"] > 0
+
 
 class TestAnswerSynthesizer:
     """Tests for AnswerSynthesizer."""
@@ -269,6 +301,32 @@ class TestAnswerSynthesizer:
         assert response.citations[1].url == "https://example.com/paris"
         assert response.citations[1].source_title == "Paris"
         assert response.citations[1].rerank_score == pytest.approx(0.88)
+
+    def test_prepare_context_groups_workspace_and_web_sources(self, synthesizer):
+        """Test context formatting separates workspace and web evidence."""
+        context_text, citations = synthesizer._prepare_context(
+            [
+                RetrievedContext(
+                    content="Workspace fact.",
+                    source=RetrievalSource.VECTOR,
+                    score=0.9,
+                    document_id="d1",
+                    chunk_id="c1",
+                    metadata={"original_score": 0.9},
+                ),
+                RetrievedContext(
+                    content="Web fact.",
+                    source=RetrievalSource.WEB,
+                    score=0.7,
+                    url="https://example.com",
+                    metadata={"original_score": 0.7},
+                ),
+            ]
+        )
+
+        assert "WORKSPACE SOURCES:" in context_text
+        assert "WEB SOURCES:" in context_text
+        assert len(citations) == 2
 
     @pytest.mark.asyncio
     async def test_synthesize_returns_no_support_in_strict_mode(self, synthesizer):

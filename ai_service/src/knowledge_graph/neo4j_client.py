@@ -403,7 +403,11 @@ class Neo4jClient:
             c.document_id = $document_id,
             c.convex_chunk_id = $convex_chunk_id,
             c.char_count = $char_count,
-            c.word_count = $word_count
+            c.word_count = $word_count,
+            c.embedding_provider = $embedding_provider,
+            c.embedding_model = $embedding_model,
+            c.embedding_dimensions = $embedding_dimensions,
+            c.embedding_version = $embedding_version
         MERGE (d)-[:HAS_CHUNK]->(c)
         RETURN c
         """
@@ -427,7 +431,11 @@ class Neo4jClient:
             c.document_id = chunk.document_id,
             c.convex_chunk_id = chunk.convex_chunk_id,
             c.char_count = chunk.char_count,
-            c.word_count = chunk.word_count
+            c.word_count = chunk.word_count,
+            c.embedding_provider = chunk.embedding_provider,
+            c.embedding_model = chunk.embedding_model,
+            c.embedding_dimensions = chunk.embedding_dimensions,
+            c.embedding_version = chunk.embedding_version
         MERGE (d)-[:HAS_CHUNK]->(c)
         """
         async with self.session() as session:
@@ -626,7 +634,12 @@ class Neo4jClient:
     # ==================== Vector Search ====================
 
     async def vector_search(
-        self, query_embedding: list[float], top_k: int = 10, min_score: float = 0.5
+        self,
+        query_embedding: list[float],
+        top_k: int = 10,
+        min_score: float = 0.5,
+        embedding_provider: str | None = None,
+        embedding_version: str | None = None,
     ) -> list[tuple[ContentChunk, float]]:
         """
         Perform vector similarity search on chunks.
@@ -643,12 +656,19 @@ class Neo4jClient:
         CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $embedding)
         YIELD node, score
         WHERE score >= $min_score
+          AND ($embedding_provider IS NULL OR node.embedding_provider = $embedding_provider)
+          AND ($embedding_version IS NULL OR node.embedding_version = $embedding_version)
         RETURN node, score
         ORDER BY score DESC
         """
         async with self.session() as session:
             result = await session.run(
-                query, embedding=query_embedding, top_k=top_k, min_score=min_score
+                query,
+                embedding=query_embedding,
+                top_k=top_k,
+                min_score=min_score,
+                embedding_provider=embedding_provider,
+                embedding_version=embedding_version,
             )
             results = []
             async for record in result:

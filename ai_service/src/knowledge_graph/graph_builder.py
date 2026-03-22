@@ -235,6 +235,10 @@ class GraphBuilder:
                     document_id=document_id,
                     char_count=chunk.char_count,
                     word_count=chunk.word_count,
+                    embedding_provider=self.embedder.provider_name,
+                    embedding_model=self.embedder.active_model_name,
+                    embedding_dimensions=self.embedder.dimensions,
+                    embedding_version=self.embedder.embedding_version,
                 )
                 content_chunks.append(content_chunk)
 
