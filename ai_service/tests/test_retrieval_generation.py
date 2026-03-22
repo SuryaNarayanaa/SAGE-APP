@@ -340,3 +340,33 @@ class TestAnswerSynthesizer:
         assert response.grounded is False
         assert response.answer_mode == "no_support"
         assert response.citations == []
+
+    @pytest.mark.asyncio
+    async def test_cache_key_separates_grounding_modes(self, synthesizer, llm):
+        """Test answer cache does not mix strict and non-strict requests."""
+        search_result = HybridSearchResult(
+            query="Where is Paris?",
+            contexts=[
+                RetrievedContext(
+                    content="Paris is the capital of France.",
+                    source=RetrievalSource.VECTOR,
+                    score=0.9,
+                    document_id="d1",
+                    chunk_id="c1",
+                    metadata={"original_score": 0.9},
+                )
+            ],
+        )
+
+        await synthesizer.synthesize(
+            "Where is Paris?",
+            search_result,
+            strict_grounding=False,
+        )
+        await synthesizer.synthesize(
+            "Where is Paris?",
+            search_result,
+            strict_grounding=True,
+        )
+
+        assert llm.generate.await_count == 2

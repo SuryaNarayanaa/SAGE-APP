@@ -42,7 +42,7 @@ class QueryRequest(BaseModel):
         5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
     )
     strict_grounding: bool = Field(
-        True,
+        False,
         alias="strictGrounding",
         description="Require the answer to be grounded in retrieved workspace context",
     )
@@ -71,7 +71,7 @@ class NeuralQueryRequest(BaseModel):
         5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
     )
     strict_grounding: bool = Field(
-        True,
+        False,
         alias="strictGrounding",
         description="Require the answer to be grounded in retrieved workspace context",
     )

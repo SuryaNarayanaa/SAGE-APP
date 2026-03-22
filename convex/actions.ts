@@ -195,6 +195,7 @@ export const queryAI = action({
     question: v.string(),
     documentIds: v.optional(v.array(v.id("documents"))),
     useWebSearch: v.optional(v.boolean()),
+    strictGrounding: v.optional(v.boolean()),
   },
   handler: async (_ctx, args) => {
     try {
@@ -209,6 +210,7 @@ export const queryAI = action({
           question: args.question,
           document_ids: args.documentIds?.map(id => id.toString()),
           use_web_search: args.useWebSearch ?? true,
+          strict_grounding: args.strictGrounding ?? false,
           max_contexts: 10,
         }),
       });
@@ -234,6 +236,8 @@ export const queryAI = action({
         })) || [],
         confidence: result.confidence,
         webAnswer: result.web_answer,
+        answerMode: result.answer_mode,
+        grounded: result.grounded,
       };
     } catch (error) {
       console.error("Error querying AI:", error);
@@ -250,6 +254,7 @@ export const queryAIStream = action({
     question: v.string(),
     documentIds: v.optional(v.array(v.id("documents"))),
     useWebSearch: v.optional(v.boolean()),
+    strictGrounding: v.optional(v.boolean()),
   },
   handler: async (_ctx, args) => {
     const aiServiceUrl = getAIServiceUrl();
@@ -262,6 +267,7 @@ export const queryAIStream = action({
         question: args.question,
         document_ids: args.documentIds?.map(id => id.toString()),
         use_web_search: args.useWebSearch ?? true,
+        strict_grounding: args.strictGrounding ?? false,
       },
     };
   },

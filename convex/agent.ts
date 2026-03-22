@@ -28,6 +28,7 @@ export const query = action({
     documentIds: v.optional(v.array(v.string())),
     useWebSearch: v.optional(v.boolean()),
     maxContexts: v.optional(v.number()),
+    strictGrounding: v.optional(v.boolean()),
   },
   handler: async (_ctx, args) => {
     try {
@@ -38,6 +39,7 @@ export const query = action({
           question: args.question,
           document_ids: args.documentIds,
           use_web_search: args.useWebSearch ?? true,
+          strict_grounding: args.strictGrounding ?? false,
           max_contexts: args.maxContexts ?? 10,
         }),
       });
@@ -57,7 +59,11 @@ export const query = action({
         success: true,
         answer: result.answer,
         citations: result.citations ?? [],
-        metadata: result.metadata ?? {},
+        metadata: {
+          ...(result.metadata ?? {}),
+          answerMode: result.answer_mode,
+          grounded: result.grounded,
+        },
       };
     } catch (error) {
       return {

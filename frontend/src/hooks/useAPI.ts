@@ -72,6 +72,10 @@ export interface Citation {
   timestamp_start?: number;
   timestamp_end?: number;
   url?: string;
+  source_score?: number;
+  rerank_score?: number;
+  source_title?: string;
+  support_span?: string;
 }
 
 export interface QueryResponse {
@@ -80,6 +84,8 @@ export interface QueryResponse {
   citations: Citation[];
   confidence: number;
   web_answer?: string;
+  answer_mode?: string;
+  grounded?: boolean;
 }
 
 export function useAskSage() {
@@ -93,6 +99,7 @@ export function useAskSage() {
       document_ids?: string[];
       use_web_search?: boolean;
       max_contexts?: number;
+      strict_grounding?: boolean;
       /** User's preferred model (e.g., "deepseek/deepseek-r1-0528:free") */
       user_model?: string;
     } = {}
@@ -107,6 +114,7 @@ export function useAskSage() {
         document_ids: options.document_ids,
         use_web_search: options.use_web_search ?? true,
         max_contexts: options.max_contexts ?? 10,
+        strict_grounding: options.strict_grounding ?? false,
       };
       
       if (options.user_model) {
@@ -143,6 +151,7 @@ export function useAskSage() {
       document_ids?: string[];
       use_web_search?: boolean;
       max_contexts?: number;
+      strict_grounding?: boolean;
     } = {}
   ): Promise<void> => {
     setIsLoading(true);
@@ -157,6 +166,7 @@ export function useAskSage() {
           document_ids: options.document_ids,
           use_web_search: options.use_web_search ?? true,
           max_contexts: options.max_contexts ?? 10,
+          strict_grounding: options.strict_grounding ?? false,
           stream: true,
         }),
       });

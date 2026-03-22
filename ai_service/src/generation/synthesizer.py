@@ -153,7 +153,16 @@ class AnswerSynthesizer:
 
         # Prepare context and build citation mapping
         contexts = self._select_contexts(search_result.contexts, max_contexts)
-        context_ids = [ctx.chunk_id or ctx.url or f"{ctx.source.value}:{idx}" for idx, ctx in enumerate(contexts)]
+        context_ids = [
+            ctx.chunk_id or ctx.url or f"{ctx.source.value}:{idx}"
+            for idx, ctx in enumerate(contexts)
+        ]
+        context_ids.extend(
+            [
+                f"strict:{strict_grounding}",
+                f"include_web_answer:{include_web_answer}",
+            ]
+        )
         cached = await cache_manager.answers.get(question, context_ids, cache_model)
         if cached:
             return SynthesizedAnswer(

@@ -18,6 +18,14 @@ from ..config.settings import settings
 logger = logging.getLogger(__name__)
 
 
+def _normalize_convex_id(value: Any) -> Optional[str]:
+    """Return a string ID when present."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 @dataclass
 class ConvexDocument:
     """Document metadata from Convex."""
@@ -483,8 +491,33 @@ class ConvexClient:
             True if successful
         """
         try:
+            normalized_citations = []
+            for citation in citations:
+                normalized_citations.append(
+                    {
+                        "queryId": query_id,
+                        "sourceType": citation.get("source_type", "document"),
+                        "sourceFile": citation.get("source_title")
+                        or citation.get("url")
+                        or citation.get("document_id")
+                        or "Source",
+                        "documentId": _normalize_convex_id(citation.get("document_id")),
+                        # Retrieved chunk IDs are Neo4j IDs today, not Convex chunk IDs.
+                        "url": citation.get("url"),
+                        "snippet": citation.get("snippet", ""),
+                        "relevanceScore": citation.get("score"),
+                        "sourceScore": citation.get("score"),
+                        "rerankScore": citation.get("rerank_score"),
+                        "sourceTitle": citation.get("source_title"),
+                        "supportSpan": citation.get("support_span"),
+                        "pageNumber": citation.get("page_number"),
+                        "timestampStart": citation.get("timestamp_start"),
+                        "timestampEnd": citation.get("timestamp_end"),
+                    }
+                )
             result = await self.call_mutation(
-                "queries:saveCitations", {"queryId": query_id, "citations": citations}
+                "queries:saveCitations",
+                {"queryId": query_id, "citations": normalized_citations},
             )
             return result is not None
         except Exception as e:

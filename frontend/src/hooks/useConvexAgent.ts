@@ -94,6 +94,7 @@ export function useSageAgent(options: UseSageAgentOptions) {
       const requestBody: Record<string, unknown> = {
         question: initialMessage,
         use_web_search: true,
+        strict_grounding: false,
       };
       
       // Add user's preferred model if provided
@@ -169,6 +170,7 @@ export function useSageAgent(options: UseSageAgentOptions) {
         question: message,
         use_web_search: true,
         max_contexts: 10,
+        strict_grounding: false,
         document_ids: documentIds || options.documentIds,
       };
       

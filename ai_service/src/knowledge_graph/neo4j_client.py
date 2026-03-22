@@ -656,8 +656,16 @@ class Neo4jClient:
         CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $embedding)
         YIELD node, score
         WHERE score >= $min_score
-          AND ($embedding_provider IS NULL OR node.embedding_provider = $embedding_provider)
-          AND ($embedding_version IS NULL OR node.embedding_version = $embedding_version)
+          AND (
+            $embedding_provider IS NULL
+            OR node.embedding_provider IS NULL
+            OR node.embedding_provider = $embedding_provider
+          )
+          AND (
+            $embedding_version IS NULL
+            OR node.embedding_version IS NULL
+            OR node.embedding_version = $embedding_version
+          )
         RETURN node, score
         ORDER BY score DESC
         """
