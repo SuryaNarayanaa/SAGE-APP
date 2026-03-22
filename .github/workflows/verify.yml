@@ -21,7 +21,7 @@ jobs:
         run: ruff check .
       - name: Backend tests
         working-directory: /home/runner/work/SAGE/SAGE
-        run: pytest -q tests/test_integration/test_document_processing.py tests/test_api/test_ingest_routes.py tests/test_api/test_graph_routes.py tests/test_api/test_query_routes.py
+        run: pytest -q tests/test_integration/test_document_processing.py tests/test_api/test_ingest_routes.py tests/test_api/test_graph_routes.py tests/test_api/test_query_routes.py ai_service/tests/test_services.py
 
   frontend:
     runs-on: ubuntu-latest

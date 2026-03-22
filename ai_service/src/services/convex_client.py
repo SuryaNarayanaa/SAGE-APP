@@ -4,6 +4,9 @@ Handles file downloads from Convex storage and webhook callbacks.
 """
 
 import atexit
+import hashlib
+import hmac
+import json
 import logging
 import tempfile
 from dataclasses import dataclass
@@ -555,10 +558,6 @@ class ConvexClient:
             ... )
         """
         try:
-            import hashlib
-            import hmac
-            import json
-
             # Prepare payload
             payload = {
                 "documentId": document_id,
@@ -605,6 +604,59 @@ class ConvexClient:
         except Exception as e:
             # Log but don't fail - progress updates are non-critical
             logger.debug(f"Progress update failed (non-critical): {e}")
+            return False
+
+    async def update_job_status(
+        self,
+        job_id: str,
+        status: str,
+        *,
+        progress: int | None = None,
+        error: Optional[str] = None,
+        result: Optional[dict] = None,
+    ) -> bool:
+        """
+        Notify Convex service of job status changes.
+        """
+        try:
+            payload: dict[str, Any] = {"jobId": job_id, "status": status}
+            if progress is not None:
+                payload["progress"] = progress
+            if error:
+                payload["error"] = error
+            if result:
+                payload["result"] = result
+
+            payload_str = json.dumps(payload)
+            webhook_secret = settings.webhook_secret or "dev-webhook-secret-change-in-production"
+            signature = hmac.new(
+                webhook_secret.encode(),
+                payload_str.encode(),
+                hashlib.sha256,
+            ).hexdigest()
+
+            webhook_url = f"{self.convex_url}/webhook/job-status"
+
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    webhook_url,
+                    content=payload_str,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Webhook-Signature": signature,
+                    },
+                    timeout=10.0,
+                )
+                if response.status_code == 200:
+                    return True
+                logger.warning(
+                    "Job status webhook failed with status %s: %s",
+                    response.status_code,
+                    response.text,
+                )
+                return False
+        except Exception as e:
+            logger.debug(f"Job status update failed (non-critical): {e}")
             return False
 
     async def track_usage(

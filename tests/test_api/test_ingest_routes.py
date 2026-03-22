@@ -4,7 +4,7 @@ Tests for Ingestion API endpoints.
 
 import pytest
 import pytest_asyncio
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from httpx import AsyncClient, ASGITransport
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from pydantic import ValidationError
@@ -12,12 +12,13 @@ from starlette.requests import Request
 
 # Import the router
 from src.api.routes.ingest import (
-    WebhookDeleteRequest,
     ProcessRequest,
     ProcessURLRequest,
+    WebhookDeleteRequest,
     delete_document,
     get_document_chunks,
     get_documents,
+    get_job_status,
     get_processing_status,
     get_supported_types,
     process_document,
@@ -27,6 +28,8 @@ from src.api.routes.ingest import (
 )
 from src.auth.models import UserContext
 from src.api.dependencies import get_convex_client, get_orchestrator, get_graph_builder
+from src.services.ingestion_queue import ingestion_queue
+from src.services.job_manager import job_manager
 
 # Create a test app
 app = FastAPI()
@@ -63,10 +66,20 @@ def make_request(
 @pytest_asyncio.fixture
 async def client():
     """Create test client."""
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def clear_jobs():
+    """Reset in-memory job state between tests."""
+    job_manager._jobs.clear()
+    job_manager._document_jobs.clear()
+    job_manager._listeners.clear()
+    yield
+    job_manager._jobs.clear()
+    job_manager._document_jobs.clear()
+    job_manager._listeners.clear()
 
 
 @pytest.fixture
@@ -130,73 +143,65 @@ class TestProcessEndpoint:
     async def test_process_document_success(
         self, client, mock_orchestrator, mock_convex_client, mock_graph_builder
     ):
-        """Test successful document processing."""
-        mock_orchestrator.process.return_value = MagicMock(
-            success=True,
-            contents=[],
-            error=None,
-        )
+        """Test successful document queueing."""
+        mock_convex_client.check_quota = AsyncMock(return_value={"allowed": True})
 
-        mock_doc = MagicMock()
-        mock_doc.chunk_count = 5
-        mock_doc.entity_count = 3
-        mock_graph_builder.build_from_parser_result.return_value = mock_doc
-
-        response = await process_document(
-            http_request=make_request(),
-            request=ProcessRequest(
-                storageId="storage123",
-                documentId="doc123",
-                filename="test.pdf",
-                fileType="pdf",
-            ),
-            background_tasks=BackgroundTasks(),
-            convex_client=mock_convex_client,
-            orchestrator=mock_orchestrator,
-            graph_builder=mock_graph_builder,
-        )
+        with patch.object(ingestion_queue, "enqueue_document", new=AsyncMock()) as enqueue_document:
+            response = await process_document(
+                http_request=make_request(),
+                request=ProcessRequest(
+                    storageId="storage123",
+                    documentId="doc123",
+                    filename="test.pdf",
+                    fileType="pdf",
+                    jobId="job-123",
+                ),
+                background_tasks=BackgroundTasks(),
+                convex_client=mock_convex_client,
+            )
 
         assert response.success is True
         assert response.document_id == "doc123"
+        assert response.status == "queued"
+        assert response.job_id is not None
+        enqueue_document.assert_awaited_once()
+        assert enqueue_document.await_args.args[1]["convex_job_id"] == "job-123"
+        mock_orchestrator.process.assert_not_called()
+        mock_graph_builder.build_from_parser_result.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_process_document_prefers_authenticated_request_context(
         self, mock_orchestrator, mock_convex_client, mock_graph_builder
     ):
         """Test authenticated request context overrides caller-supplied ownership."""
-        mock_orchestrator.process.return_value = MagicMock(success=True, contents=[], error=None)
-        mock_graph_builder.build_from_parser_result.return_value = MagicMock(
-            chunk_count=1,
-            entity_count=1,
-        )
         mock_convex_client.check_quota = AsyncMock(return_value={"allowed": True})
-        mock_convex_client.track_usage = AsyncMock()
+        with patch.object(ingestion_queue, "enqueue_document", new=AsyncMock()) as enqueue_document:
+            await process_document(
+                http_request=make_request(
+                    user_context=UserContext(
+                        user_id="auth-user",
+                        workspace_id="workspace-1",
+                        scopes=["admin:*"],
+                        api_key_id="internal-service",
+                    )
+                ),
+                request=ProcessRequest(
+                    storageId="storage123",
+                    documentId="doc123",
+                    filename="test.pdf",
+                    fileType="pdf",
+                    userId="caller-user",
+                    workspaceId="caller-workspace",
+                    jobId="job-abc",
+                ),
+                background_tasks=BackgroundTasks(),
+                convex_client=mock_convex_client,
+            )
 
-        await process_document(
-            http_request=make_request(
-                user_context=UserContext(
-                    user_id="auth-user",
-                    workspace_id="workspace-1",
-                    scopes=["admin:*"],
-                    api_key_id="internal-service",
-                )
-            ),
-            request=ProcessRequest(
-                storageId="storage123",
-                documentId="doc123",
-                filename="test.pdf",
-                fileType="pdf",
-                userId="caller-user",
-                workspaceId="caller-workspace",
-            ),
-            background_tasks=BackgroundTasks(),
-            convex_client=mock_convex_client,
-            orchestrator=mock_orchestrator,
-            graph_builder=mock_graph_builder,
-        )
-
-        build_kwargs = mock_graph_builder.build_from_parser_result.await_args.kwargs
-        assert build_kwargs["user_id"] == "auth-user"
+        payload = enqueue_document.await_args.args[1]
+        assert payload["user_id"] == "auth-user"
+        assert payload["workspace_id"] == "workspace-1"
+        assert payload["convex_job_id"] == "job-abc"
         mock_convex_client.check_quota.assert_awaited_once_with(
             workspace_id="workspace-1",
             resource_type="documents",
@@ -217,30 +222,35 @@ class TestProcessURLEndpoint:
     async def test_process_url_with_valid_youtube(
         self, client, mock_orchestrator, mock_graph_builder
     ):
-        """Test processing a YouTube URL."""
-        mock_content = MagicMock()
-        mock_content.content_type.value = "youtube"
-        mock_orchestrator.process.return_value = MagicMock(
-            success=True,
-            contents=[mock_content],
-            error=None,
-        )
-
-        mock_doc = MagicMock()
-        mock_doc.chunk_count = 10
-        mock_doc.entity_count = 5
-        mock_graph_builder.build_from_parser_result.return_value = mock_doc
-
-        response = await process_url(
-            http_request=make_request(),
-            request=ProcessURLRequest(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
-            orchestrator=mock_orchestrator,
-            graph_builder=mock_graph_builder,
-        )
+        """Test queueing a YouTube URL."""
+        with patch.object(ingestion_queue, "enqueue_url", new=AsyncMock()) as enqueue_url:
+            response = await process_url(
+                http_request=make_request(),
+                request=ProcessURLRequest(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            )
 
         assert response.success is True
-        assert response.chunk_count == 10
-        assert response.entity_count == 5
+        assert response.status == "queued"
+        assert response.job_id is not None
+        enqueue_url.assert_awaited_once()
+        mock_orchestrator.process.assert_not_called()
+        mock_graph_builder.build_from_parser_result.assert_not_called()
+
+
+class TestJobStatusEndpoint:
+    """Tests for GET /api/jobs/{job_id} endpoint."""
+
+    @pytest.mark.asyncio
+    async def test_get_job_status_returns_enqueued_job(self):
+        """Test queued job status retrieval."""
+        job = await job_manager.create_job("doc-123")
+        await job_manager.enqueue_job(job.id, "Queued document")
+
+        response = await get_job_status(job.id)
+
+        assert response.id == job.id
+        assert response.document_id == "doc-123"
+        assert response.status == "queued"
 
 
 class TestStatusEndpoint:
@@ -355,9 +365,7 @@ class TestDeleteEndpoint:
         assert exc_info.value.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_delete_document_success(
-        self, client, mock_neo4j_client, mock_convex_client
-    ):
+    async def test_delete_document_success(self, client, mock_neo4j_client, mock_convex_client):
         """Test successful document deletion."""
         mock_doc = MagicMock()
         mock_doc.convex_document_id = "convex123"

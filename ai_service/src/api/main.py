@@ -33,6 +33,7 @@ from ..middleware.rate_limit import (
     rate_limiter,
 )
 from ..services.convex_client import ConvexClient
+from ..services.ingestion_queue import ingestion_queue
 from ..utils.cache import cache_manager
 from .dependencies import init_dependencies
 from .routes.batch import router as batch_router
@@ -139,6 +140,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await cache_manager.start_cleanup_task()
     logger.info("✓ Cache manager started")
 
+    await ingestion_queue.start()
+    logger.info("✓ Ingestion queue started")
+
     # Preload models (optional, for faster first request)
     if not settings.api_debug:
         asyncio.create_task(preload_models())
@@ -156,6 +160,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Stop cache cleanup
     await cache_manager.stop_cleanup_task()
+    await ingestion_queue.stop()
 
     # Close connections
     await neo4j_client.close()
@@ -246,18 +251,33 @@ app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 # responses from other middlewares (like rate limiting)
 origins = [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
 # Add common local development origins if not present
-dev_origins = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000", "http://127.0.0.1:3000"]
+dev_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
 for do in dev_origins:
     if do not in origins and settings.api_debug:
         origins.append(do)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins if not settings.api_debug else ["*"] if settings.cors_origins == "*" else origins,
+    allow_origins=origins
+    if not settings.api_debug
+    else ["*"]
+    if settings.cors_origins == "*"
+    else origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-Response-Time-Ms", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"],
+    expose_headers=[
+        "X-Request-ID",
+        "X-Response-Time-Ms",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+    ],
 )
 
 
@@ -402,6 +422,7 @@ async def get_stats() -> dict[str, Any]:
     job_stats = {
         "total": len(jobs),
         "pending": sum(1 for j in jobs if j.status.value == "pending"),
+        "queued": sum(1 for j in jobs if j.status.value == "queued"),
         "running": sum(1 for j in jobs if j.status.value == "running"),
         "completed": sum(1 for j in jobs if j.status.value == "completed"),
         "failed": sum(1 for j in jobs if j.status.value == "failed"),
@@ -410,7 +431,14 @@ async def get_stats() -> dict[str, Any]:
     # Get cache stats
     cache_stats = cache_manager.get_stats()
 
-    return {"jobs": job_stats, "cache": cache_stats}
+    return {
+        "jobs": job_stats,
+        "queue": {
+            "depth": ingestion_queue.size,
+            "workers": settings.ingestion_queue_workers,
+        },
+        "cache": cache_stats,
+    }
 
 
 @app.get("/workspace/stats", tags=["system"])

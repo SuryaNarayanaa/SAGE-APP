@@ -267,6 +267,18 @@ JOB_QUEUE_SIZE = Gauge(
     ["status"],  # pending, running
 )
 
+INGESTION_QUEUE_DEPTH = Gauge(
+    "sage_ingestion_queue_depth",
+    "Current depth of the ingestion queue",
+    [],
+)
+
+INGESTION_QUEUE_WORKERS = Gauge(
+    "sage_ingestion_queue_workers_total",
+    "Number of background ingestion workers",
+    [],
+)
+
 
 # ============================================================================
 # HELPER FUNCTIONS AND DECORATORS
@@ -525,6 +537,12 @@ class MetricsCollector:
         """Update job queue metrics."""
         JOB_QUEUE_SIZE.labels(status="pending").set(pending)
         JOB_QUEUE_SIZE.labels(status="running").set(running)
+
+    @staticmethod
+    def update_ingestion_queue(depth: int, workers: int) -> None:
+        """Update ingestion queue metrics."""
+        INGESTION_QUEUE_DEPTH.set(depth)
+        INGESTION_QUEUE_WORKERS.set(workers)
 
     @staticmethod
     def record_rate_limit_hit(client_id: str, endpoint: str) -> None:

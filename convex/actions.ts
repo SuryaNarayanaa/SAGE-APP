@@ -183,6 +183,7 @@ export const triggerDocumentProcessing = action({
           document_id: args.documentId,
           filename: document.filename,
           file_type: document.fileType,
+          job_id: jobId,
           file_url: fileUrl,
         }),
       });
@@ -193,11 +194,6 @@ export const triggerDocumentProcessing = action({
       }
 
       await response.json();
-      await ctx.runMutation(internal.internal.updateJobStatus, {
-        jobId: jobId as any,
-        status: "running",
-        progress: 10,
-      });
 
       return {
         success: true,

@@ -6,13 +6,11 @@ Handles file upload, processing triggers, and status queries.
 import logging
 import os
 import tempfile
-import uuid
 import hashlib
 import hmac
-from urllib.parse import urlparse
+import uuid
 from typing import Any, Optional
 
-import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,6 +24,8 @@ from ...knowledge_graph.neo4j_client import Neo4jClient
 
 # from ...services.convex_client import convex_client # Removed
 from ...services.convex_client import ConvexClient
+from ...services.ingestion_queue import ingestion_queue, is_allowed_download_url
+from ...services.job_manager import job_manager
 from ..dependencies import get_convex_client, get_graph_builder, get_neo4j_client, get_orchestrator
 
 logger = logging.getLogger(__name__)
@@ -69,16 +69,6 @@ def _verify_webhook_signature(payload: str, signature: str | None) -> bool:
     return hmac.compare_digest(signature, expected_signature)
 
 
-def _is_allowed_download_url(file_url: str) -> bool:
-    """Restrict server-side downloads to trusted hosts."""
-    parsed = urlparse(file_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return False
-
-    allowed_hosts = {urlparse(settings.convex_url).hostname, "localhost", "127.0.0.1"}
-    return parsed.hostname in {host for host in allowed_hosts if host}
-
-
 class ProcessRequest(BaseModel):
     """Request to process a file from Convex storage."""
 
@@ -94,6 +84,7 @@ class ProcessRequest(BaseModel):
     )
     user_id: Optional[str] = Field(None, description="User ID", alias="userId")
     workspace_id: Optional[str] = Field(None, description="Workspace ID", alias="workspaceId")
+    job_id: Optional[str] = Field(None, description="Convex job ID", alias="jobId")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -119,8 +110,29 @@ class ProcessResponse(BaseModel):
     success: bool
     document_id: str = Field(..., alias="documentId")
     message: str
+    status: str = "queued"
+    job_id: str | None = Field(default=None, alias="jobId")
     chunk_count: int = Field(0, alias="chunkCount")
     entity_count: int = Field(0, alias="entityCount")
+
+
+class JobStatusResponse(BaseModel):
+    """Response describing an ingestion job state."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    document_id: str = Field(..., alias="documentId")
+    status: str
+    progress: float
+    message: str
+    current_step: str | None = Field(default=None, alias="currentStep")
+    created_at: str = Field(..., alias="createdAt")
+    started_at: str | None = Field(default=None, alias="startedAt")
+    completed_at: str | None = Field(default=None, alias="completedAt")
+    duration_seconds: float | None = Field(default=None, alias="durationSeconds")
+    attempt: int
+    error: str | None = None
 
 
 class SupportedTypesResponse(BaseModel):
@@ -145,8 +157,6 @@ async def process_document(
     request: ProcessRequest,
     background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
-    orchestrator: IngestionOrchestrator = Depends(get_orchestrator),
-    graph_builder: GraphBuilder = Depends(get_graph_builder),
 ) -> ProcessResponse:
     """
     Process a document from Convex storage.
@@ -156,7 +166,8 @@ async def process_document(
 
     Sends real-time progress updates to Convex during processing.
     """
-    logger.info(f"Processing document: {request.filename}")
+    del background_tasks
+    logger.info(f"Queueing document: {request.filename}")
     effective_user_id = _resolve_effective_user_id(http_request, request.user_id)
     effective_workspace_id = _resolve_effective_workspace_id(http_request, request.workspace_id)
 
@@ -172,197 +183,49 @@ async def process_document(
                 f"Quota exceeded: {quota.get('reason', 'Document limit reached')}",
             )
             raise HTTPException(status_code=402, detail=f"Quota exceeded: {quota.get('reason')}")
+    if request.file_url and not is_allowed_download_url(request.file_url):
+        raise HTTPException(status_code=400, detail="Untrusted file URL")
 
-    # Helper to send progress updates
-    async def update_progress(step: str, progress: int, message: str = "") -> None:
-        """Send progress update to Convex (non-blocking)."""
-        try:
-            await convex_client.update_job_progress(
-                document_id=request.document_id,
-                step=step,
-                progress=progress,
-                message=message,
-            )
-        except Exception as e:
-            logger.debug(f"Progress update failed (non-critical): {e}")
+    if ingestion_queue.size >= settings.ingestion_queue_size:
+        raise HTTPException(status_code=503, detail="Ingestion queue is full")
+
+    job = await job_manager.create_job(request.document_id)
+    await job_manager.enqueue_job(job.id, f"Queued document {request.filename}")
 
     try:
-        temp_path = None
+        await ingestion_queue.enqueue_document(
+            job.id,
+            {
+                "document_id": request.document_id,
+                "storage_id": request.storage_id,
+                "filename": request.filename,
+                "file_type": request.file_type,
+                "file_url": request.file_url,
+                "user_id": effective_user_id,
+                "workspace_id": effective_workspace_id,
+                "convex_job_id": request.job_id,
+            },
+        )
+    except Exception as exc:
+        await job_manager.fail_job(job.id, str(exc), retry=False)
+        logger.exception("Failed to enqueue document %s", request.document_id)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-        # Step 1: Download file (0-15%)
-        await update_progress("processing", 5, "Downloading file...")
-
-        # Download file from URL if provided
-        if request.file_url:
-            if not _is_allowed_download_url(request.file_url):
-                raise HTTPException(status_code=400, detail="Untrusted file URL")
-            async with httpx.AsyncClient() as client:
-                max_size = settings.max_file_size_mb * 1024 * 1024  # Convert MB to bytes
-                ext = os.path.splitext(request.filename)[1] or f".{request.file_type}"
-
-                file_size = 0
-                async with client.stream("GET", request.file_url) as response:
-                    response.raise_for_status()
-
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as temp_file:
-                        async for chunk in response.aiter_bytes():
-                            file_size += len(chunk)
-                            if file_size > max_size:
-                                await update_progress("processing", 0, "File too large")
-                                raise HTTPException(
-                                    status_code=413,
-                                    detail=(
-                                        f"File too large. Maximum size: {settings.max_file_size_mb}MB, "
-                                        f"got: {file_size / (1024 * 1024):.2f}MB"
-                                    ),
-                                )
-                            temp_file.write(chunk)
-                        temp_path = temp_file.name
-
-                # Check storage quota if workspace_id provided
-                if effective_workspace_id:
-                    storage_quota = await convex_client.check_quota(
-                        workspace_id=effective_workspace_id,
-                        resource_type="storage",
-                        requested_quantity=file_size,
-                    )
-                    if not storage_quota.get("allowed", True):
-                        await update_progress("processing", 0, "Storage quota exceeded")
-                        raise HTTPException(
-                            status_code=402,
-                            detail=f"Storage quota exceeded: {storage_quota.get('reason')}",
-                        )
-        else:
-            # Try to download from Convex storage using storage_id
-            temp_path_result = await convex_client.download_file(request.storage_id)
-            if temp_path_result:
-                temp_path = str(temp_path_result)
-
-        await update_progress("processing", 15, "File downloaded")
-
-        if not temp_path:
-            return ProcessResponse(
-                success=True,
-                document_id=request.document_id,
-                message=f"Document {request.filename} queued for processing (no file URL provided)",
-                chunk_count=0,
-                entity_count=0,
-            )
-
-        try:
-            # Step 2: Parse the file (15-40%)
-            await update_progress("processing", 20, "Parsing document...")
-            result = await orchestrator.process(temp_path)
-            await update_progress("processing", 40, "Document parsed")
-
-            if not result.success:
-                await update_progress("processing", 0, f"Parsing failed: {result.error}")
-                # Update Convex with failure
-                await convex_client.update_document_status(
-                    request.document_id, "failed", result.error
-                )
-                raise HTTPException(status_code=400, detail=result.error)
-
-            # Step 3: Build knowledge graph (40-90%)
-            await update_progress("processing", 45, "Chunking text...")
-            await update_progress("processing", 55, "Generating embeddings...")
-            await update_progress("processing", 70, "Extracting entities...")
-
-            document = await graph_builder.build_from_parser_result(
-                result=result,
-                document_id=request.document_id,
-                filename=request.filename,
-                file_type=request.file_type,
-                user_id=effective_user_id,
-            )
-
-            await update_progress("processing", 90, "Building knowledge graph...")
-
-            # Step 4: Finalize (90-100%)
-            await update_progress("processing", 95, "Finalizing...")
-
-            # Update Convex with success
-            await convex_client.update_document_status(
-                request.document_id,
-                "completed",
-                metadata={
-                    "chunk_count": document.chunk_count,
-                    "entity_count": document.entity_count,
-                },
-            )
-
-            await update_progress("processing", 100, "Complete")
-
-            return ProcessResponse(
-                success=True,
-                document_id=request.document_id,
-                message=f"Document {request.filename} processed successfully",
-                chunk_count=document.chunk_count,
-                entity_count=document.entity_count,
-            )
-
-        finally:
-            # Track usage
-            if effective_workspace_id and effective_user_id:
-                # Track document processing
-                file_size = (
-                    os.path.getsize(temp_path) if temp_path and os.path.exists(temp_path) else 0
-                )
-                background_tasks.add_task(
-                    convex_client.track_usage,
-                    user_id=effective_user_id,
-                    workspace_id=effective_workspace_id,
-                    resource_type="documents",
-                    action="process",
-                    quantity=1,
-                    metadata={"documentId": request.document_id, "fileSize": file_size},
-                )
-
-                # Track storage usage
-                if file_size > 0:
-                    background_tasks.add_task(
-                        convex_client.track_usage,
-                        user_id=effective_user_id,
-                        workspace_id=effective_workspace_id,
-                        resource_type="storage",
-                        action="store",
-                        quantity=file_size,
-                        metadata={"documentId": request.document_id},
-                    )
-
-                # Track API call
-                background_tasks.add_task(
-                    convex_client.track_usage,
-                    user_id=effective_user_id,
-                    workspace_id=effective_workspace_id,
-                    resource_type="api_calls",
-                    action="process_document",
-                    quantity=1,
-                )
-
-            # Clean up temp file
-            if temp_path and os.path.exists(temp_path):
-                os.unlink(temp_path)
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"Processing failed: {e}")
-        await update_progress("processing", 0, f"Error: {str(e)[:50]}")
-        # Update Convex with failure
-        try:
-            await convex_client.update_document_status(request.document_id, "failed", str(e))
-        except Exception:
-            pass
-        raise HTTPException(status_code=500, detail=str(e))
+    return ProcessResponse(
+        success=True,
+        document_id=request.document_id,
+        message=f"Document {request.filename} queued for processing",
+        status="queued",
+        job_id=job.id,
+        chunk_count=0,
+        entity_count=0,
+    )
 
 
 @router.post("/process-url", response_model=ProcessResponse)
 async def process_url(
     http_request: Request,
     request: ProcessURLRequest,
-    orchestrator: IngestionOrchestrator = Depends(get_orchestrator),
-    graph_builder: GraphBuilder = Depends(get_graph_builder),
 ) -> ProcessResponse:
     """
     Process a URL (web page or YouTube video).
@@ -373,35 +236,35 @@ async def process_url(
     document_id = request.document_id or str(uuid.uuid4())
     effective_user_id = _resolve_effective_user_id(http_request, request.user_id)
 
+    if ingestion_queue.size >= settings.ingestion_queue_size:
+        raise HTTPException(status_code=503, detail="Ingestion queue is full")
+
+    job = await job_manager.create_job(document_id)
+    await job_manager.enqueue_job(job.id, f"Queued URL {request.url}")
+
     try:
-        # Parse the URL
-        result = await orchestrator.process(request.url)
-
-        if not result.success:
-            raise HTTPException(status_code=400, detail=result.error)
-
-        # Build knowledge graph
-        document = await graph_builder.build_from_parser_result(
-            result=result,
-            document_id=document_id,
-            filename=request.url,
-            file_type=result.contents[0].content_type.value if result.contents else "web",
-            user_id=effective_user_id,
+        await ingestion_queue.enqueue_url(
+            job.id,
+            {
+                "document_id": document_id,
+                "url": request.url,
+                "user_id": effective_user_id,
+            },
         )
+    except Exception as exc:
+        await job_manager.fail_job(job.id, str(exc), retry=False)
+        logger.exception("Failed to enqueue URL %s", request.url)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-        return ProcessResponse(
-            success=True,
-            document_id=document_id,
-            message="URL processed successfully",
-            chunk_count=document.chunk_count,
-            entity_count=document.entity_count,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"URL processing failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    return ProcessResponse(
+        success=True,
+        document_id=document_id,
+        message="URL queued for processing",
+        status="queued",
+        job_id=job.id,
+        chunk_count=0,
+        entity_count=0,
+    )
 
 
 @router.post("/process-file", response_model=ProcessResponse)
@@ -515,6 +378,29 @@ async def get_processing_status(
     except Exception as e:
         logger.exception(f"Status query failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/jobs/{job_id}", response_model=JobStatusResponse)
+async def get_job_status(job_id: str) -> JobStatusResponse:
+    """Get queue-backed ingestion job status."""
+    job = await job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    return JobStatusResponse(
+        id=job.id,
+        documentId=job.document_id,
+        status=job.status.value,
+        progress=job.progress,
+        message=job.message,
+        currentStep=job.current_step.value if job.current_step else None,
+        createdAt=job.created_at.isoformat(),
+        startedAt=job.started_at.isoformat() if job.started_at else None,
+        completedAt=job.completed_at.isoformat() if job.completed_at else None,
+        durationSeconds=job.duration_seconds,
+        attempt=job.attempt,
+        error=job.error,
+    )
 
 
 @router.get("/document/{document_id}/chunks")

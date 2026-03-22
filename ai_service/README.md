@@ -91,11 +91,14 @@ uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --workers 4
 
 ### Ingestion
 
-- `POST /ingest/process` - Process document from Convex storage
-- `POST /ingest/process-url` - Process URL (web page or YouTube)
-- `POST /ingest/process-file` - Process uploaded file
-- `GET /ingest/status/{document_id}` - Get processing status
-- `GET /ingest/supported-types` - List supported file types
+- `POST /api/process` - Asynchronously enqueue a Convex-hosted document for processing; returns a `jobId` that you can poll and may respond with `503` when the queue is full.
+- `POST /api/process-url` - Enqueue a URL (web page or YouTube) for background processing.
+- `POST /api/process-file` - Process an uploaded file directly (sync, for testing).
+- `GET /api/status/{document_id}` - Get document metadata and chunk/entity counts.
+- `GET /api/jobs/{jobId}` - Poll the asynchronous job state returned by `/api/process`.
+- `GET /api/supported-types` - List supported file types
+
+All `/api/process` responses include a `jobId` and `status`; poll `GET /api/jobs/{jobId}` until the job transitions to `completed` or `failed`, and be prepared for a `503` when the queue depth exceeds `INGESTION_QUEUE_SIZE`.
 
 ### Query
 
@@ -159,6 +162,8 @@ Key environment variables:
 | `OLLAMA_MODEL` | LLM model name | `llama3` |
 | `EMBEDDING_MODEL` | Sentence transformer model | `all-MiniLM-L6-v2` |
 | `TAVILY_API_KEY` | Tavily API key for web search | (optional) |
+| `INGESTION_QUEUE_WORKERS` | Number of background ingestion workers | `2` |
+| `INGESTION_QUEUE_SIZE` | Maximum queued ingestion jobs before rejecting with `503` | `100` |
 
 ## Development
 
@@ -166,6 +171,12 @@ Key environment variables:
 
 ```bash
 pytest tests/ -v
+```
+
+For focused verification of the async ingestion plumbing, run from the `ai_service` directory:
+
+```bash
+pytest ../tests/test_api/test_ingest_routes.py tests/test_services.py
 ```
 
 ### Code Style

@@ -131,6 +131,14 @@ class Settings(BaseSettings):
         default="base",
         description="Whisper model size (tiny, base, small, medium, large)",
     )
+    ingestion_queue_workers: int = Field(
+        default=2,
+        description="Number of background workers processing queued ingestion jobs",
+    )
+    ingestion_queue_size: int = Field(
+        default=100,
+        description="Maximum number of queued ingestion jobs waiting for workers",
+    )
 
     # Retrieval Configuration
     vector_search_top_k: int = Field(default=10, description="Number of results for vector search")

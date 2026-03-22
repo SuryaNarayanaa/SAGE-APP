@@ -17,6 +17,7 @@ from ..config.logging import (
     set_request_context,
 )
 from ..config.metrics import API_ERRORS_TOTAL, API_REQUESTS_TOTAL, metrics
+from ..services.ingestion_queue import ingestion_queue
 
 logger = get_logger(__name__)
 
@@ -130,6 +131,19 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                     status_code=status_code,
                     duration=duration_seconds,
                 )
+                if path in {"/api/process", "/api/process-url"}:
+                    queue_depth = ingestion_queue.size
+                    metrics.update_ingestion_queue(
+                        depth=queue_depth, workers=ingestion_queue.active_worker_count
+                    )
+                    logger.info(
+                        "Ingestion queue depth recorded",
+                        extra={
+                            "event": "ingestion_queue_depth",
+                            "queue_depth": queue_depth,
+                            "workers": ingestion_queue.active_worker_count,
+                        },
+                    )
 
             return response
 
