@@ -130,14 +130,19 @@ class LLMClient:
 
     async def _is_gemini_available(self) -> bool:
         """Check if Gemini is available and configured."""
+        logger.debug(f"Checking Gemini availability. API Key set: {bool(self.gemini_api_key)}")
         if not self.gemini_api_key:
+            logger.warning("Gemini API key not configured, skipping Gemini")
             return False
         if self._gemini_available is not None:
+            logger.debug(f"Gemini cached availability: {self._gemini_available}")
             return self._gemini_available
         try:
             self._gemini_available = await self.gemini.is_available()
+            logger.debug(f"Gemini availability check result: {self._gemini_available}")
             return self._gemini_available
-        except Exception:
+        except Exception as e:
+            logger.error(f"Gemini availability check failed: {type(e).__name__}: {e}", exc_info=True)
             self._gemini_available = False
             return False
 
@@ -154,23 +159,31 @@ class LLMClient:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        response = await self.ollama.chat(
-            model=self.ollama_model,
-            messages=messages,
-            options={
-                "temperature": temperature or self.temperature,
-                "num_predict": max_tokens or self.max_tokens,
-            },
-        )
+        try:
+            logger.debug(f"Ollama: Using model {self.ollama_model} at {self.ollama_host}")
+            response = await self.ollama.chat(
+                model=self.ollama_model,
+                messages=messages,
+                options={
+                    "temperature": temperature or self.temperature,
+                    "num_predict": max_tokens or self.max_tokens,
+                },
+            )
+            logger.debug(f"Ollama response received: {response is not None}")
+            content = response["message"]["content"]
+            logger.debug(f"Ollama extracted content length: {len(content) if content else 0}")
 
-        return LLMResponse(
-            content=response["message"]["content"],
-            model=response.get("model", self.ollama_model),
-            provider="ollama",
-            total_duration=response.get("total_duration"),
-            prompt_eval_count=response.get("prompt_eval_count"),
-            eval_count=response.get("eval_count"),
-        )
+            return LLMResponse(
+                content=content,
+                model=response.get("model", self.ollama_model),
+                provider="ollama",
+                total_duration=response.get("total_duration"),
+                prompt_eval_count=response.get("prompt_eval_count"),
+                eval_count=response.get("eval_count"),
+            )
+        except Exception as e:
+            logger.error(f"Ollama generation error: {type(e).__name__}: {e}")
+            raise
 
     async def generate(
         self,
@@ -256,9 +269,11 @@ class LLMClient:
                 max_tokens=max_tokens,
             )
 
-        # Try OpenRouter first (primary)
-        if await self._is_openrouter_available():
+        # Try OpenRouter first (PRIMARY - FREE UNLIMITED with openrouter/free)
+        # Skip if no API key configured (to avoid auth errors)
+        if self.openrouter_api_key and await self._is_openrouter_available():
             try:
+                logger.debug("Attempting OpenRouter generation (FREE UNLIMITED - openrouter/free)...")
                 content = await self.openrouter.generate(
                     prompt=prompt,
                     system_prompt=system_prompt,
@@ -266,41 +281,60 @@ class LLMClient:
                     max_tokens=max_tokens,
                     model=model,
                 )
-                return LLMResponse(
-                    content=content,
-                    model=model or self.openrouter_model,
-                    provider="openrouter",
-                )
+                logger.debug(f"OpenRouter returned content of length: {len(content) if content else 0}")
+                if not content or not content.strip():
+                    logger.warning("OpenRouter returned empty content, falling back to Gemini")
+                else:
+                    return LLMResponse(
+                        content=content,
+                        model=model or self.openrouter_model,
+                        provider="openrouter",
+                    )
             except Exception as e:
-                logger.warning(f"OpenRouter generation failed, falling back to Gemini: {e}")
+                logger.warning(f"OpenRouter generation failed: {type(e).__name__}: {e}")
+                logger.debug("Falling back to Gemini")
+        else:
+            logger.debug(f"Skipping OpenRouter (key set: {bool(self.openrouter_api_key)})")
 
-        # Fallback 1: Try Gemini
+        # Fallback 1: Try Gemini (FREE tier, 15 req/min)
+        logger.debug("Attempting Gemini generation (FREE tier)...")
         if await self._is_gemini_available():
             try:
+                logger.debug("Gemini is available, attempting generation...")
                 content = await self.gemini.generate(
                     prompt=prompt,
                     system_prompt=system_prompt,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
-                return LLMResponse(
-                    content=content,
-                    model=self.gemini_model,
-                    provider="gemini",
-                )
+                logger.debug(f"Gemini returned content of length: {len(content) if content else 0}")
+                if not content or not content.strip():
+                    logger.warning("Gemini returned empty content, falling back to Ollama")
+                else:
+                    return LLMResponse(
+                        content=content,
+                        model=self.gemini_model,
+                        provider="gemini",
+                    )
             except Exception as e:
-                logger.warning(f"Gemini generation failed, falling back to Ollama: {e}")
+                logger.warning(f"Gemini generation failed: {type(e).__name__}: {e}")
+                logger.debug("Falling back to Ollama")
+        else:
+            logger.debug("Gemini is not available, skipping to Ollama")
 
-        # Fallback 2: Try Ollama
+        # Fallback 2: Try Ollama (LOCAL, NO RATE LIMITS)
         try:
-            return await self._generate_with_ollama(
+            logger.debug("Attempting Ollama generation (LOCAL, unlimited)...")
+            response = await self._generate_with_ollama(
                 prompt=prompt,
                 system_prompt=system_prompt,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
+            logger.debug(f"Ollama returned content of length: {len(response.content) if response.content else 0}")
+            return response
         except Exception as e:
-            logger.error(f"All LLM providers failed: {e}")
+            logger.error(f"All LLM providers failed. Ollama error: {type(e).__name__}: {e}")
             raise
 
     async def generate_stream(

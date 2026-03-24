@@ -80,6 +80,7 @@ class GeminiClient:
             Generated text content
         """
         try:
+            logger.debug(f"Gemini.generate() called with model={model or self.model_name}")
             # Build the full prompt with system instruction
             full_prompt = prompt
             if system_prompt:
@@ -88,6 +89,7 @@ class GeminiClient:
             # Use specific model if provided
             gen_model = self.model
             if model and model != self.model_name:
+                logger.debug(f"Using override model: {model}")
                 gen_model = genai.GenerativeModel(model)
 
             # Configure generation
@@ -96,6 +98,7 @@ class GeminiClient:
                 max_output_tokens=max_tokens or self.max_tokens,
             )
 
+            logger.debug(f"Calling Gemini API with prompt length: {len(full_prompt)}")
             # Run in executor to avoid blocking
             loop = asyncio.get_event_loop()
             response: GenerateContentResponse = await loop.run_in_executor(
@@ -106,10 +109,16 @@ class GeminiClient:
                 ),
             )
 
-            return response.text
+            logger.debug(f"Gemini response received: {response is not None}")
+            if response and hasattr(response, 'text'):
+                logger.debug(f"Gemini extracted text length: {len(response.text) if response.text else 0}")
+                return response.text
+            else:
+                logger.warning(f"Gemini response has no text attribute or is None")
+                return ""
 
         except Exception as e:
-            logger.error(f"Gemini generation failed: {e}")
+            logger.error(f"Gemini generation failed: {type(e).__name__}: {e}", exc_info=True)
             raise
 
     async def generate_stream(
@@ -239,15 +248,12 @@ class GeminiClient:
     async def is_available(self) -> bool:
         """Check if Gemini API is available."""
         if not self.api_key:
+            logger.debug("Gemini API key not configured")
             return False
-        try:
-            self._configure()
-            # Try to list models as a connectivity check
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, lambda: list(genai.list_models()))
-            return True
-        except Exception:
-            return False
+        # Gemini is considered available if API key is set
+        # We'll catch real errors during actual generation
+        logger.debug(f"Gemini available (API key configured). Model: {self.model_name}")
+        return True
 
 
 # Default instance

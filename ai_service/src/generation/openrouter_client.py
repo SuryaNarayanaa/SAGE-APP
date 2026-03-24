@@ -131,12 +131,17 @@ class OpenRouterClient:
                     "max_tokens": max_tokens or self.max_tokens,
                 },
             )
+            logger.debug(f"OpenRouter response status: {response.status_code}")
             response.raise_for_status()
             data = response.json()
+            logger.debug(f"OpenRouter response data keys: {data.keys()}")
 
             if "choices" in data and len(data["choices"]) > 0:
-                return data["choices"][0]["message"]["content"]
+                content = data["choices"][0]["message"]["content"]
+                logger.debug(f"OpenRouter extracted content length: {len(content) if content else 0}")
+                return content
             else:
+                logger.error(f"OpenRouter empty choices or invalid format: {data}")
                 raise ValueError(f"Unexpected response format: {data}")
 
         except httpx.HTTPStatusError as e:

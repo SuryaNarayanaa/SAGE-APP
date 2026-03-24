@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     # OpenRouter LLM Configuration (Primary)
     openrouter_api_key: str = Field(default="", description="OpenRouter API key")
     openrouter_model: str = Field(
-        default="nvidia/nemotron-3-nano-30b-a3b:free",
-        description="OpenRouter model (default: Nvidia Nemotron 3 Nano free)",
+        default="openrouter/free",
+        description="OpenRouter model (default: openrouter/free - unlimited free inference)",
     )
 
     # Gemini LLM Configuration (Fallback 1)
