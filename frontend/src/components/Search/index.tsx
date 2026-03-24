@@ -52,7 +52,6 @@ export function GlobalSearch() {
   const initialQuery = searchParams.get("q") || ""
   const [query, setQuery] = React.useState(initialQuery)
   const [filter, setFilter] = React.useState<SearchFilter>("all")
-  const [isSearching, setIsSearching] = React.useState(false)
   const { search, results: apiResults, isLoading: apiLoading } = useSearch()
   const navigate = useNavigate()
   const inputRef = React.useRef<HTMLInputElement>(null)
@@ -188,7 +187,7 @@ export function GlobalSearch() {
     }
   }
 
-  const isLoading = apiLoading || isSearching || (debouncedQuery.length >= 2 && convexResults === undefined)
+  const isLoading = apiLoading || (debouncedQuery.length >= 2 && convexResults === undefined)
 
   const filterCounts = {
     all: combinedResults.length,

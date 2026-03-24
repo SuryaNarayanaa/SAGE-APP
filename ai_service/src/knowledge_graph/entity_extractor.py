@@ -107,7 +107,17 @@ class EntityExtractor:
                     max_tokens=2048,
                 )
 
+                logger.debug(f"LLM response received from {response.provider}/{response.model}")
                 content = response.content
+                logger.debug(f"Response content type: {type(content)}, length: {len(content) if content else 0}")
+                
+                if not content:
+                    logger.warning(f"LLM returned empty/None content (attempt {attempt + 1})")
+                    if attempt == self.max_retries - 1:
+                        return [], []
+                    await asyncio.sleep(1)
+                    continue
+
                 logger.debug(f"Entity extraction using {response.provider}/{response.model}")
 
                 # Parse JSON response
@@ -136,6 +146,10 @@ class EntityExtractor:
         source_chunk_id: Optional[str],
     ) -> tuple[list[Entity], list[Triple]]:
         """Parse LLM response into entities and triples."""
+        if not content:
+            logger.warning("Cannot parse empty or None response content")
+            return [], []
+
         # Try to extract JSON from response
         json_match = re.search(r"\{[\s\S]*\}", content)
         if not json_match:

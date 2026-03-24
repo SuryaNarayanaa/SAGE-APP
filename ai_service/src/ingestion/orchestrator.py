@@ -9,9 +9,30 @@ import mimetypes
 from pathlib import Path
 
 from .connectors.base import BaseParser, ParserResult
-from .connectors.image_parser import ImageParser
-from .connectors.pdf_parser import PDFParser
-from .connectors.web_parser import WebParser
+
+try:
+    from .connectors.image_parser import ImageParser
+
+    _image_available = True
+except ImportError:
+    ImageParser = None  # type: ignore
+    _image_available = False
+
+try:
+    from .connectors.pdf_parser import PDFParser
+
+    _pdf_available = True
+except ImportError:
+    PDFParser = None  # type: ignore
+    _pdf_available = False
+
+try:
+    from .connectors.web_parser import WebParser
+
+    _web_available = True
+except ImportError:
+    WebParser = None  # type: ignore
+    _web_available = False
 
 # Optional parsers that may have dependency issues on Python 3.14
 try:
@@ -77,11 +98,15 @@ class IngestionOrchestrator:
         Automatically detects and loads optional parsers (audio, video, YouTube,
         office) if their dependencies are available.
         """
-        self.parsers: list[BaseParser] = [
-            PDFParser(),
-            ImageParser(),
-            WebParser(),
-        ]
+        self.parsers: list[BaseParser] = []
+
+        if _pdf_available and PDFParser:
+            self.parsers.append(PDFParser())
+        if _web_available and WebParser:
+            self.parsers.append(WebParser())
+
+        if _image_available and ImageParser:
+            self.parsers.append(ImageParser())
 
         # Add optional parsers if available
         if _audio_available and AudioParser:
@@ -141,13 +166,13 @@ class IngestionOrchestrator:
         # Try MIME type detection
         mime_type, _ = mimetypes.guess_type(source_str)
         if mime_type:
-            if mime_type.startswith("image/"):
+            if mime_type.startswith("image/") and _image_available and ImageParser:
                 return self._extension_map.get(".png") or ImageParser()
             elif mime_type.startswith("audio/") and _audio_available and AudioParser:
                 return self._extension_map.get(".mp3") or AudioParser()
             elif mime_type.startswith("video/") and _video_available and VideoParser:
                 return self._extension_map.get(".mp4") or VideoParser()
-            elif mime_type == "application/pdf":
+            elif mime_type == "application/pdf" and _pdf_available and PDFParser:
                 return self._extension_map.get(".pdf") or PDFParser()
             elif mime_type in [
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

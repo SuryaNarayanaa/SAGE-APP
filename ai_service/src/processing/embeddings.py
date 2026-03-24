@@ -48,6 +48,39 @@ class EmbeddingGenerator:
         self._local_model = None
         self._jina_client = None
         self._use_jina: Optional[bool] = None  # Will be determined on first use
+        self._active_backend: Optional[str] = None
+
+    @property
+    def backend_policy(self) -> str:
+        """Configured backend policy."""
+        return settings.embedding_backend.lower()
+
+    @property
+    def provider_name(self) -> str:
+        """Return the active embedding provider name."""
+        if self._active_backend == "jina":
+            return "jina"
+        if self._active_backend == "local":
+            return "sentence_transformers"
+        if self._use_jina is True:
+            return "jina"
+        return "sentence_transformers"
+
+    @property
+    def active_model_name(self) -> str:
+        """Return the currently selected model name."""
+        if self.provider_name == "jina":
+            return settings.jina_embedding_model
+        return self.model_name
+
+    @property
+    def embedding_version(self) -> str:
+        """Return the logical embedding version."""
+        return settings.embedding_version
+
+    async def ensure_backend_selected(self) -> None:
+        """Resolve and lock the backend before cache or indexing decisions."""
+        await self._should_use_jina()
 
     @property
     def jina_client(self):
@@ -76,28 +109,54 @@ class EmbeddingGenerator:
 
     async def _should_use_jina(self) -> bool:
         """Determine if Jina API should be used."""
+        if self._active_backend == "jina":
+            return True
+        if self._active_backend == "local":
+            return False
+
         if self._use_jina is not None:
             return self._use_jina
 
+        if self.backend_policy == "local":
+            self._use_jina = False
+            self._active_backend = "local"
+            return False
+
+        if self.backend_policy == "jina" and not settings.jina_api_key:
+            raise RuntimeError(
+                "Embedding backend is locked to Jina, but no Jina API key is configured."
+            )
+
         if not self.prefer_api:
             self._use_jina = False
+            self._active_backend = "local"
             return False
 
         # Check if Jina API key is configured and API is available
         if settings.jina_api_key:
             try:
                 is_available = await self.jina_client.is_available()
+                if self.backend_policy == "jina" and not is_available:
+                    raise RuntimeError(
+                        "Embedding backend is locked to Jina, but Jina is not available."
+                    )
                 self._use_jina = is_available
                 if is_available:
+                    self._active_backend = "jina"
                     logger.info("Using Jina AI API for embeddings (FREE tier)")
                 else:
                     logger.warning("Jina API not available, falling back to local model")
             except Exception as e:
+                if self.backend_policy == "jina":
+                    raise
                 logger.warning(f"Jina API check failed: {e}, falling back to local model")
                 self._use_jina = False
         else:
             logger.info("Jina API key not configured, using local Sentence Transformers")
             self._use_jina = False
+
+        if self._active_backend is None:
+            self._active_backend = "jina" if self._use_jina else "local"
 
         return self._use_jina
 
@@ -124,9 +183,16 @@ class EmbeddingGenerator:
             try:
                 return await self.jina_client.embed_text(text)
             except Exception as e:
+                if self._active_backend == "jina":
+                    raise RuntimeError(
+                        "Embedding backend drift detected: active backend is Jina, but Jina "
+                        "embedding failed. Refusing to silently fall back to a different "
+                        "embedding family."
+                    ) from e
                 logger.warning(f"Jina embedding failed, falling back to local: {e}")
 
         # Local fallback
+        self._active_backend = "local"
         embedding = await asyncio.to_thread(
             self.local_model.encode, text, normalize_embeddings=self.normalize
         )
@@ -150,9 +216,16 @@ class EmbeddingGenerator:
             try:
                 return await self.jina_client.embed_texts(texts, batch_size)
             except Exception as e:
+                if self._active_backend == "jina":
+                    raise RuntimeError(
+                        "Embedding backend drift detected: active backend is Jina, but batch "
+                        "embedding failed. Refusing to silently fall back to a different "
+                        "embedding family."
+                    ) from e
                 logger.warning(f"Jina batch embedding failed, falling back to local: {e}")
 
         # Local fallback
+        self._active_backend = "local"
         embeddings = await asyncio.to_thread(
             self.local_model.encode,
             texts,

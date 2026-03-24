@@ -17,12 +17,11 @@ WORKDIR /app
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# Install Python dependencies
-COPY pyproject.toml .
-RUN uv pip install --system .
-
 # Copy application code
 COPY . .
+
+# Install Python dependencies
+RUN uv pip install --system .
 
 # Create data directories
 RUN mkdir -p data/uploads data/processed data/temp

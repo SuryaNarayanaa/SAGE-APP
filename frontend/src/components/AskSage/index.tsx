@@ -112,9 +112,9 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
     return undefined;
   }, [user?.convexId]);
 
-  // Fetch user's OpenRouter API key from Convex
+  // Fetch user's stored model preference without exposing the API key to the browser.
   const userOpenRouterPrefs = useQuery(
-    api.users.getUserOpenRouterKey,
+    api.users.getUserLLMPreferences,
     convexId ? { userId: convexId } : "skip"
   )
   
@@ -129,9 +129,7 @@ export function AskSage({ documentIds: _documentIds, documents = [] }: AskSagePr
     userId: userId || "anonymous",
     documentIds: selectedDocIds,
     onError: (error) => console.error("Agent error:", error),
-    // Pass user's OpenRouter preferences if available
-    openRouterKey: userOpenRouterPrefs?.apiKey,
-    preferredModel: userOpenRouterPrefs?.model,
+    preferredModel: userOpenRouterPrefs?.openrouterModel,
   })
 
   // Check rate limits

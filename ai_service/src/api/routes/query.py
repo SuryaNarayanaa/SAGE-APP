@@ -8,12 +8,13 @@ import json
 import logging
 from typing import Any, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...generation.synthesizer import synthesizer
 from ...knowledge_graph.neo4j_client import neo4j_client
+from ...middleware.auth import get_request_user_context
 from ...middleware.usage import track_usage
 from ...retrieval.hybrid_retriever import hybrid_retriever
 from ...services.convex_client import ConvexClient
@@ -21,6 +22,18 @@ from ..dependencies import get_convex_client
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/query", tags=["query"])
+
+
+def _resolve_query_identity(
+    request: Request,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> tuple[str | None, str | None]:
+    """Resolve user and workspace from authenticated request context when present."""
+    user_context = get_request_user_context(request)
+    if user_context:
+        return user_context.user_id, user_context.workspace_id
+    return user_id, workspace_id
 
 
 class QueryRequest(BaseModel):
@@ -41,11 +54,12 @@ class QueryRequest(BaseModel):
     max_contexts: int = Field(
         5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
     )
-    stream: bool = Field(False, description="Stream the response")
-    # User LLM preferences
-    user_openrouter_key: Optional[str] = Field(
-        None, alias="userOpenRouterKey", description="User's OpenRouter API key"
+    strict_grounding: bool = Field(
+        False,
+        alias="strictGrounding",
+        description="Require the answer to be grounded in retrieved workspace context",
     )
+    stream: bool = Field(False, description="Stream the response")
     user_model: Optional[str] = Field(None, alias="userModel", description="User's preferred model")
 
 
@@ -69,11 +83,12 @@ class NeuralQueryRequest(BaseModel):
     max_contexts: int = Field(
         5, alias="maxContexts", description="Maximum context chunks to use (default: 5)"
     )
-    stream: bool = Field(False, description="Stream the response")
-    # User LLM preferences
-    user_openrouter_key: Optional[str] = Field(
-        None, alias="userOpenRouterKey", description="User's OpenRouter API key"
+    strict_grounding: bool = Field(
+        False,
+        alias="strictGrounding",
+        description="Require the answer to be grounded in retrieved workspace context",
     )
+    stream: bool = Field(False, description="Stream the response")
     user_model: Optional[str] = Field(None, alias="userModel", description="User's preferred model")
 
 
@@ -88,7 +103,14 @@ class SearchRequest(BaseModel):
     )
     top_k: int = Field(10, alias="topK", description="Number of results")
     search_type: str = Field(
-        "hybrid", alias="searchType", description="Search type: vector, graph, web, or hybrid"
+        "hybrid",
+        alias="searchType",
+        description="Search type: lexical, vector, graph, web, or hybrid",
+    )
+    use_web_search: bool = Field(
+        True,
+        alias="useWebSearch",
+        description="Include web search when using hybrid or neural retrieval",
     )
     document_ids: Optional[list[str]] = Field(
         None, alias="documentIds", description="Filter to specific documents"
@@ -120,6 +142,10 @@ class CitationResponse(BaseModel):
     timestamp_start: Optional[float] = Field(None, alias="timestampStart")
     timestamp_end: Optional[float] = Field(None, alias="timestampEnd")
     url: Optional[str]
+    source_score: float = Field(0.0, alias="sourceScore")
+    rerank_score: Optional[float] = Field(None, alias="rerankScore")
+    source_title: Optional[str] = Field(None, alias="sourceTitle")
+    support_span: Optional[str] = Field(None, alias="supportSpan")
 
 
 class QueryResponse(BaseModel):
@@ -132,6 +158,8 @@ class QueryResponse(BaseModel):
     citations: list[CitationResponse]
     confidence: float
     web_answer: Optional[str] = Field(None, alias="webAnswer")
+    answer_mode: str = Field(..., alias="answerMode")
+    grounded: bool
 
 
 class SearchResultResponse(BaseModel):
@@ -146,6 +174,7 @@ class SearchResultResponse(BaseModel):
 
 @router.post("/ask", response_model=QueryResponse)
 async def ask_question(
+    http_request: Request,
     request: QueryRequest,
     background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
@@ -156,10 +185,14 @@ async def ask_question(
     Uses hybrid retrieval (vector + graph + web) to find
     relevant context, then generates an answer with LLM.
     """
+    effective_user_id, effective_workspace_id = _resolve_query_identity(
+        http_request, request.user_id, request.workspace_id
+    )
+
     # Check quota
-    if request.workspace_id:
+    if effective_workspace_id:
         quota = await convex_client.check_quota(
-            workspace_id=request.workspace_id, resource_type="queries", requested_quantity=1
+            workspace_id=effective_workspace_id, resource_type="queries", requested_quantity=1
         )
         if not quota.get("allowed", True):
             raise HTTPException(
@@ -168,9 +201,18 @@ async def ask_question(
             )
 
     try:
+        user_openrouter_key: str | None = None
+        user_model = request.user_model
+        if effective_user_id:
+            user_prefs = await convex_client.get_user_openrouter_key(effective_user_id)
+            if user_prefs:
+                user_openrouter_key = user_prefs.get("apiKey")
+                user_model = user_model or user_prefs.get("model")
+
         # Perform hybrid search
         search_result = await hybrid_retriever.search(
             query=request.question,
+            use_lexical=True,
             use_vector=True,
             use_graph=True,
             use_web=request.use_web_search,
@@ -183,8 +225,9 @@ async def ask_question(
             question=request.question,
             search_result=search_result,
             max_contexts=request.max_contexts,
-            user_openrouter_key=request.user_openrouter_key,
-            user_model=request.user_model,
+            strict_grounding=request.strict_grounding,
+            user_openrouter_key=user_openrouter_key,
+            user_model=user_model,
         )
 
         # Format response
@@ -202,11 +245,17 @@ async def ask_question(
                     timestamp_start=c.timestamp_start,
                     timestamp_end=c.timestamp_end,
                     url=c.url,
+                    source_score=c.source_score,
+                    rerank_score=c.rerank_score,
+                    source_title=c.source_title,
+                    support_span=c.support_span,
                 )
                 for c in answer.citations
             ],
             confidence=answer.confidence,
             web_answer=answer.web_answer,
+            answer_mode=answer.answer_mode,
+            grounded=answer.grounded,
         )
 
         # Save to Convex if query_id provided
@@ -221,6 +270,8 @@ async def ask_question(
                         "chunksUsed": len(answer.citations),
                         "confidence": answer.confidence,
                         "model": answer.model,
+                        "answerMode": answer.answer_mode,
+                        "grounded": answer.grounded,
                     },
                 )
             )
@@ -238,7 +289,10 @@ async def ask_question(
                             "timestamp_start": c.timestamp_start,
                             "timestamp_end": c.timestamp_end,
                             "url": c.url,
-                            "score": answer.confidence,
+                            "score": c.source_score,
+                            "rerank_score": c.rerank_score,
+                            "source_title": c.source_title,
+                            "support_span": c.support_span,
                         }
                         for c in answer.citations
                     ],
@@ -246,11 +300,11 @@ async def ask_question(
             )
 
         # Track usage
-        if request.user_id and request.workspace_id:
+        if effective_user_id and effective_workspace_id:
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="queries",
                 action="ask",
                 quantity=1,
@@ -260,8 +314,8 @@ async def ask_question(
             # Also track API call
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="api_calls",
                 action="ask",
                 quantity=1,
@@ -276,6 +330,7 @@ async def ask_question(
 
 @router.post("/neural-query", response_model=QueryResponse)
 async def neural_query(
+    http_request: Request,
     request: NeuralQueryRequest,
     background_tasks: BackgroundTasks,
     convex_client: ConvexClient = Depends(get_convex_client),
@@ -286,10 +341,14 @@ async def neural_query(
     Provides the highest quality answers by expanding the query
     into multiple search variants and reranking the results.
     """
+    effective_user_id, effective_workspace_id = _resolve_query_identity(
+        http_request, request.user_id, request.workspace_id
+    )
+
     # Check quota
-    if request.workspace_id:
+    if effective_workspace_id:
         quota = await convex_client.check_quota(
-            workspace_id=request.workspace_id, resource_type="queries", requested_quantity=1
+            workspace_id=effective_workspace_id, resource_type="queries", requested_quantity=1
         )
         if not quota.get("allowed", True):
             raise HTTPException(
@@ -298,11 +357,21 @@ async def neural_query(
             )
 
     try:
+        user_openrouter_key: str | None = None
+        user_model = request.user_model
+        if effective_user_id:
+            user_prefs = await convex_client.get_user_openrouter_key(effective_user_id)
+            if user_prefs:
+                user_openrouter_key = user_prefs.get("apiKey")
+                user_model = user_model or user_prefs.get("model")
+
         # Perform neural search
         search_result = await hybrid_retriever.search_neural(
             query=request.question,
             expand=request.expand_query,
             rerank=request.rerank,
+            use_lexical=True,
+            use_web=request.use_web_search,
             document_ids=request.document_ids,
             top_k=request.max_contexts,
         )
@@ -312,8 +381,9 @@ async def neural_query(
             question=request.question,
             search_result=search_result,
             max_contexts=request.max_contexts,
-            user_openrouter_key=request.user_openrouter_key,
-            user_model=request.user_model,
+            strict_grounding=request.strict_grounding,
+            user_openrouter_key=user_openrouter_key,
+            user_model=user_model,
         )
 
         # Format response
@@ -331,11 +401,17 @@ async def neural_query(
                     timestamp_start=c.timestamp_start,
                     timestamp_end=c.timestamp_end,
                     url=c.url,
+                    source_score=c.source_score,
+                    rerank_score=c.rerank_score,
+                    source_title=c.source_title,
+                    support_span=c.support_span,
                 )
                 for c in answer.citations
             ],
             confidence=answer.confidence,
             web_answer=answer.web_answer,
+            answer_mode=answer.answer_mode,
+            grounded=answer.grounded,
         )
 
         # Save to Convex if query_id provided
@@ -351,6 +427,8 @@ async def neural_query(
                         "model": answer.model,
                         "expanded": request.expand_query,
                         "reranked": request.rerank,
+                        "answerMode": answer.answer_mode,
+                        "grounded": answer.grounded,
                     },
                 )
             )
@@ -368,7 +446,10 @@ async def neural_query(
                             "timestamp_start": c.timestamp_start,
                             "timestamp_end": c.timestamp_end,
                             "url": c.url,
-                            "score": answer.confidence,
+                            "score": c.source_score,
+                            "rerank_score": c.rerank_score,
+                            "source_title": c.source_title,
+                            "support_span": c.support_span,
                         }
                         for c in answer.citations
                     ],
@@ -376,11 +457,11 @@ async def neural_query(
             )
 
         # Track usage
-        if request.user_id and request.workspace_id:
+        if effective_user_id and effective_workspace_id:
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="queries",
                 action="neural_query",
                 quantity=1,
@@ -390,8 +471,8 @@ async def neural_query(
             # Also track API call
             background_tasks.add_task(
                 track_usage,
-                user_id=request.user_id,
-                workspace_id=request.workspace_id,
+                user_id=effective_user_id,
+                workspace_id=effective_workspace_id,
                 resource_type="api_calls",
                 action="neural_query",
                 quantity=1,
@@ -406,6 +487,7 @@ async def neural_query(
 
 @router.post("/global-search", response_model=SearchResultResponse)
 async def global_search(
+    http_request: Request,
     request: SearchRequest,
     convex_client: ConvexClient = Depends(get_convex_client),
 ):
@@ -416,11 +498,15 @@ async def global_search(
     to find the most relevant information across the entire workspace.
     """
     try:
+        effective_user_id, _ = _resolve_query_identity(http_request, None, None)
+
         # Global search uses hybrid retriever with reranking enabled by default
         result = await hybrid_retriever.search_neural(
             query=request.query,
             expand=True,
             rerank=True,
+            use_lexical=True,
+            use_web=request.use_web_search,
             document_ids=request.document_ids,
             top_k=request.top_k,
         )
@@ -449,6 +535,7 @@ async def global_search(
                     metadata={
                         "retrievalMethod": "global_search",
                         "resultsCount": len(results),
+                        "requestedBy": effective_user_id,
                     },
                 )
             )
@@ -473,6 +560,7 @@ async def ask_question_stream(request: QueryRequest) -> StreamingResponse:
             # Perform search
             search_result = await hybrid_retriever.search(
                 query=request.question,
+                use_lexical=True,
                 use_vector=True,
                 use_graph=True,
                 use_web=request.use_web_search,
@@ -512,6 +600,8 @@ async def search(request: SearchRequest) -> SearchResultResponse:
         if request.search_type == "hybrid":
             result = await hybrid_retriever.search(
                 query=request.query,
+                use_lexical=True,
+                use_web=request.use_web_search,
                 document_ids=request.document_ids,
                 top_k=request.top_k,
             )
@@ -527,6 +617,25 @@ async def search(request: SearchRequest) -> SearchResultResponse:
                     "url": ctx.url,
                 }
                 for ctx in result.contexts
+            ]
+
+        elif request.search_type == "lexical":
+            from ...retrieval.lexical_search import lexical_retriever
+
+            results_raw = await lexical_retriever.search(
+                query=request.query,
+                top_k=request.top_k,
+                document_ids=request.document_ids,
+            )
+            results = [
+                {
+                    "content": r.chunk.content[:500],
+                    "score": r.score,
+                    "document_id": r.document_id,
+                    "chunk_id": r.chunk.id,
+                    "page_number": r.chunk.page_number,
+                }
+                for r in results_raw
             ]
 
         elif request.search_type == "vector":

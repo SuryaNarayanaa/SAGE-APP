@@ -22,7 +22,10 @@ Important rules:
 - Do NOT cite multiple sources if they contain the same information - pick the best one
 - Combine information from multiple sources into coherent paragraphs
 - Clearly distinguish between facts from context and your interpretations
-- NEVER repeat the same information multiple times"""
+- NEVER repeat the same information multiple times
+- Treat WORKSPACE SOURCES as higher priority than WEB SOURCES unless the question explicitly asks for external or recent information
+- If workspace and web sources conflict, call out the conflict explicitly instead of blending them together
+- If support is partial, answer only the supported portion and clearly say what is not grounded"""
 
 
 # Template for RAG answer generation
@@ -39,6 +42,9 @@ Instructions:
 - Do NOT cite multiple sources if they say the same thing
 - Synthesize information rather than listing each source separately
 - Be concise and avoid repetition
+- Prefer WORKSPACE SOURCES over WEB SOURCES when both are available
+- Call out contradictions explicitly if sources disagree
+- Do not use web evidence to fill gaps in workspace evidence unless the question clearly asks for external or recent information
 
 ANSWER:"""
 

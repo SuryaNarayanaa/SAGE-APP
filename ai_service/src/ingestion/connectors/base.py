@@ -118,3 +118,6 @@ class BaseParser(ABC):
         lines = [line.strip() for line in lines]
         lines = [line for line in lines if line]
         return "\n".join(lines)
+
+
+ParseResult = ParserResult

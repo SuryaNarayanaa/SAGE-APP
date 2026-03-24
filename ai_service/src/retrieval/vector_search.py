@@ -78,6 +78,7 @@ class VectorSearchRetriever:
         min_score = min_score or self.min_score
 
         # Generate query embedding
+        await self.embedder.ensure_backend_selected()
         query_embedding = await self.embedder.embed_text(query)
 
         # Perform vector search
@@ -85,6 +86,8 @@ class VectorSearchRetriever:
             query_embedding=query_embedding,
             top_k=top_k * 2 if document_ids else top_k,  # Get more if filtering
             min_score=min_score,
+            embedding_provider=self.embedder.provider_name,
+            embedding_version=self.embedder.embedding_version,
         )
 
         # Convert to result objects

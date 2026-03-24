@@ -241,6 +241,10 @@ export default defineSchema({
     url: v.optional(v.string()),
     snippet: v.string(), // the actual cited text
     relevanceScore: v.optional(v.number()), // how relevant this citation is
+    sourceScore: v.optional(v.number()),
+    rerankScore: v.optional(v.number()),
+    sourceTitle: v.optional(v.string()),
+    supportSpan: v.optional(v.string()),
   })
     .index("by_query", ["queryId"])
     .index("by_document", ["documentId"])
@@ -288,6 +292,11 @@ export default defineSchema({
         chunksUsed: v.optional(v.number()),
         processingTime: v.optional(v.number()),
         model: v.optional(v.string()),
+        confidence: v.optional(v.number()),
+        answerMode: v.optional(v.string()),
+        grounded: v.optional(v.boolean()),
+        expanded: v.optional(v.boolean()),
+        reranked: v.optional(v.boolean()),
       })
     ),
   })

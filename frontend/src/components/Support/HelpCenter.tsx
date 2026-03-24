@@ -1,6 +1,5 @@
-import React from "react";
 import { Button } from "@/components/ui/button";
-import { Search, FileText, BookOpen, MessageCircle, PlayCircle } from "lucide-react";
+import { Search, FileText, BookOpen, MessageCircle, PlayCircle, Zap, BarChart, Users, CreditCard } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 export function HelpCenter() {
@@ -60,5 +59,3 @@ export function HelpCenter() {
     </div>
   );
 }
-
-import { Zap, BarChart, Users, CreditCard } from "lucide-react";

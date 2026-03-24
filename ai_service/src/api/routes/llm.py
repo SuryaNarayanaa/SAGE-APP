@@ -83,6 +83,14 @@ class OpenRouterModel(BaseModel):
     pricing: Optional[dict] = None
 
 
+class ModelListRequest(BaseModel):
+    """Request to list models with an optional API key."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    api_key: Optional[str] = Field(None, alias="apiKey")
+
+
 # ============================================================================
 # ENDPOINTS
 # ============================================================================
@@ -149,6 +157,12 @@ async def get_all_models(api_key: Optional[str] = None) -> dict[str, Any]:
         return {"models": [], "error": str(e)}
 
 
+@router.post("/models/all")
+async def post_all_models(request: ModelListRequest) -> dict[str, Any]:
+    """POST variant to avoid putting API keys into query strings."""
+    return await get_all_models(api_key=request.api_key)
+
+
 @router.get("/models/free")
 async def get_free_models(api_key: Optional[str] = None) -> dict[str, Any]:
     """
@@ -204,6 +218,12 @@ async def get_free_models(api_key: Optional[str] = None) -> dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to fetch free OpenRouter models: {e}")
         return {"models": [], "error": str(e)}
+
+
+@router.post("/models/free")
+async def post_free_models(request: ModelListRequest) -> dict[str, Any]:
+    """POST variant to avoid putting API keys into query strings."""
+    return await get_free_models(api_key=request.api_key)
 
 
 @router.post("/validate-key", response_model=ValidateKeyResponse)

@@ -465,7 +465,7 @@ export const resetRateLimits = mutation({
     userId: v.string(),
     limitType: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (_ctx, args) => {
     // Rate limits auto-reset based on the token bucket algorithm
     // This mutation could be extended to manually adjust limits if needed
     console.log(`Rate limit reset requested for user ${args.userId}`, {

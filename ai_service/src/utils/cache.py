@@ -155,32 +155,79 @@ class EmbeddingCache:
         """
         self._cache = LRUCache[list[float]](max_size=max_size)
 
-    def _hash_text(self, text: str) -> str:
+    def _hash_text(
+        self,
+        text: str,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        version: Optional[str] = None,
+    ) -> str:
         """Create a hash key for text."""
         normalized = text.strip().lower()
-        return hashlib.sha256(normalized.encode()).hexdigest()[:32]
+        backend_key = "|".join(
+            [
+                normalized,
+                provider or "unknown-provider",
+                model or "unknown-model",
+                version or "unknown-version",
+            ]
+        )
+        return hashlib.sha256(backend_key.encode()).hexdigest()[:32]
 
-    async def get(self, text: str) -> Optional[list[float]]:
+    async def get(
+        self,
+        text: str,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        version: Optional[str] = None,
+    ) -> Optional[list[float]]:
         """Get cached embedding for text."""
-        key = self._hash_text(text)
+        key = self._hash_text(text, provider=provider, model=model, version=version)
         return await self._cache.get(key)
 
-    async def set(self, text: str, embedding: list[float]):
+    async def set(
+        self,
+        text: str,
+        embedding: list[float],
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        version: Optional[str] = None,
+    ):
         """Cache embedding for text."""
-        key = self._hash_text(text)
+        key = self._hash_text(text, provider=provider, model=model, version=version)
         await self._cache.set(key, embedding)
 
-    async def get_batch(self, texts: list[str]) -> dict[str, Optional[list[float]]]:
+    async def get_batch(
+        self,
+        texts: list[str],
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        version: Optional[str] = None,
+    ) -> dict[str, Optional[list[float]]]:
         """Get cached embeddings for multiple texts."""
         results = {}
         for text in texts:
-            results[text] = await self.get(text)
+            results[text] = await self.get(
+                text, provider=provider, model=model, version=version
+            )
         return results
 
-    async def set_batch(self, embeddings: dict[str, list[float]]):
+    async def set_batch(
+        self,
+        embeddings: dict[str, list[float]],
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        version: Optional[str] = None,
+    ):
         """Cache multiple embeddings."""
         for text, embedding in embeddings.items():
-            await self.set(text, embedding)
+            await self.set(
+                text,
+                embedding,
+                provider=provider,
+                model=model,
+                version=version,
+            )
 
     @property
     def stats(self) -> dict:

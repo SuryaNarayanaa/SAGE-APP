@@ -4,9 +4,20 @@ Parsers for different document types (PDF, images, audio, video, web).
 """
 
 from .base import BaseParser, ContentType, ParsedContent, ParserResult
-from .image_parser import ImageParser
-from .pdf_parser import PDFParser
-from .web_parser import WebParser
+try:
+    from .web_parser import WebParser
+except ImportError:
+    WebParser = None  # type: ignore
+
+try:
+    from .pdf_parser import PDFParser
+except ImportError:
+    PDFParser = None  # type: ignore
+
+try:
+    from .image_parser import ImageParser
+except ImportError:
+    ImageParser = None  # type: ignore
 
 # Optional parsers that may have dependency issues on Python 3.14
 try:
@@ -37,14 +48,18 @@ __all__ = [
     "ParserResult",
     "ParsedContent",
     "ContentType",
-    "PDFParser",
-    "ImageParser",
     "AudioParser",
     "VideoParser",
     "YouTubeParser",
-    "WebParser",
     "ExcelParser",
     "PowerPointParser",
     "WordParser",
     "TextFileParser",
 ]
+
+if ImageParser is not None:
+    __all__.append("ImageParser")
+if PDFParser is not None:
+    __all__.append("PDFParser")
+if WebParser is not None:
+    __all__.append("WebParser")

@@ -176,6 +176,17 @@ class JobManager:
         job_ids = self._document_jobs.get(document_id, [])
         return [self._jobs[jid] for jid in job_ids if jid in self._jobs]
 
+    async def enqueue_job(self, job_id: str, message: str = "Queued for processing") -> bool:
+        """Mark a job as queued before a worker starts processing it."""
+        job = self._jobs.get(job_id)
+        if not job:
+            return False
+
+        job.status = JobStatus.QUEUED
+        job.message = message
+        await self._notify_listeners(job_id, "queued", job)
+        return True
+
     async def start_job(self, job_id: str) -> bool:
         """Mark a job as started."""
         job = self._jobs.get(job_id)
@@ -268,7 +279,11 @@ class JobManager:
                 job.document_id, "completed", metadata=result
             )
 
-        logger.info(f"Job {job_id} completed in {job.duration_seconds:.2f}s")
+        duration_seconds = job.duration_seconds
+        if duration_seconds is None:
+            logger.info("Job %s completed", job_id)
+        else:
+            logger.info("Job %s completed in %.2fs", job_id, duration_seconds)
         await self._notify_listeners(job_id, "completed", job)
         return True
 

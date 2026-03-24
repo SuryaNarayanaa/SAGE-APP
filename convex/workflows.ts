@@ -22,7 +22,8 @@ import {
   mutation,
 } from "./_generated/server";
 import { v } from "convex/values";
-import { Doc, Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
+import { getAIServiceUrl } from "./config";
 
 // ============================================================================
 // WORKFLOW MANAGER
@@ -37,7 +38,6 @@ export const workflowManager = new WorkflowManager(components.workflow);
 // CONFIGURATION
 // ============================================================================
 
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
 // ============================================================================
 // WORKFLOW STEP MUTATIONS
@@ -220,7 +220,7 @@ export const parseDocument = internalAction({
       }
 
       // Call AI service to parse
-      const response = await fetch(`${AI_SERVICE_URL}/api/parse`, {
+      const response = await fetch(`${getAIServiceUrl()}/api/parse`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -259,7 +259,7 @@ export const chunkDocument = internalAction({
   },
   handler: async (_ctx, args): Promise<ChunkResult> => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/api/chunk`, {
+      const response = await fetch(`${getAIServiceUrl()}/api/chunk`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -295,7 +295,7 @@ export const generateEmbeddings = internalAction({
   },
   handler: async (_ctx, args): Promise<EmbedResult> => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/api/embed`, {
+      const response = await fetch(`${getAIServiceUrl()}/api/embed`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -332,7 +332,7 @@ export const extractEntities = internalAction({
   handler: async (_ctx, args): Promise<EntityResult> => {
     try {
       const response = await fetch(
-        `${AI_SERVICE_URL}/graph/extract-entities`,
+        `${getAIServiceUrl()}/graph/extract-entities`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -371,7 +371,7 @@ export const buildGraph = internalAction({
   },
   handler: async (_ctx, args): Promise<GraphResult> => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/graph/build`, {
+      const response = await fetch(`${getAIServiceUrl()}/graph/build`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

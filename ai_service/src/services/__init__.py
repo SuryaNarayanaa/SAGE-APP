@@ -16,6 +16,10 @@ from .job_manager import (
     JobStep,
     job_manager,
 )
+from .ingestion_queue import (
+    IngestionQueueService,
+    ingestion_queue,
+)
 from .pipeline import (
     EnhancedIngestionPipeline,
     pipeline,
@@ -33,6 +37,8 @@ __all__ = [
     "Job",
     "JobManager",
     "job_manager",
+    "IngestionQueueService",
+    "ingestion_queue",
     # Pipeline
     "EnhancedIngestionPipeline",
     "pipeline",

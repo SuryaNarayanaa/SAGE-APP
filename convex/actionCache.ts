@@ -21,12 +21,11 @@ import { ActionCache } from "@convex-dev/action-cache";
 import { components, internal } from "./_generated/api";
 import { action, internalAction } from "./_generated/server";
 import { v } from "convex/values";
+import { getAIServiceUrl } from "./config";
 
 // ============================================================================
 // CONFIGURATION
 // ============================================================================
-
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 
 // TTL constants (in milliseconds)
 const TTL = {
@@ -56,7 +55,7 @@ export const documentSearchAction = internalAction({
     searchType: string;
     totalResults: number;
   }> => {
-    const response = await fetch(`${AI_SERVICE_URL}/query/search`, {
+    const response = await fetch(`${getAIServiceUrl()}/query/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -84,7 +83,7 @@ export const graphStatsAction = internalAction({
     relationshipCount: number;
     documentCount: number;
   }> => {
-    const response = await fetch(`${AI_SERVICE_URL}/graph/stats`);
+    const response = await fetch(`${getAIServiceUrl()}/graph/stats`);
 
     if (!response.ok) {
       throw new Error(await response.text());
@@ -106,7 +105,7 @@ export const documentSummaryAction = internalAction({
     documentId: string;
     generatedAt: number;
   }> => {
-    const response = await fetch(`${AI_SERVICE_URL}/query/ask`, {
+    const response = await fetch(`${getAIServiceUrl()}/query/ask`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -145,7 +144,7 @@ export const entityExtractionAction = internalAction({
     extractedAt: number;
   }> => {
     const response = await fetch(
-      `${AI_SERVICE_URL}/graph/document/${args.documentId}?include_entities=true`
+      `${getAIServiceUrl()}/graph/document/${args.documentId}?include_entities=true`
     );
 
     if (!response.ok) {
@@ -178,7 +177,7 @@ export const workspaceStatsAction = internalAction({
     totalChunks: number;
     totalQueries: number;
   }> => {
-    const response = await fetch(`${AI_SERVICE_URL}/workspace/stats`);
+    const response = await fetch(`${getAIServiceUrl()}/workspace/stats`);
 
     if (!response.ok) {
       throw new Error(await response.text());

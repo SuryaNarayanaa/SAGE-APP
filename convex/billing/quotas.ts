@@ -9,13 +9,6 @@ import { query, mutation, internalMutation } from "../_generated/server";
 import { PLANS, type ResourceType, type QuotaPeriod } from "./plans";
 
 /**
- * Get the current billing period string (YYYY-MM format)
- */
-function getCurrentBillingPeriod(): string {
-  return new Date().toISOString().substring(0, 7);
-}
-
-/**
  * Calculate when a quota should reset based on period.
  */
 function getNextResetTime(period: QuotaPeriod): number | null {

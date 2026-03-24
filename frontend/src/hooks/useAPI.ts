@@ -1,7 +1,8 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { getAIServiceUrl } from "@/lib/config";
 
-const API_BASE_URL = import.meta.env.VITE_AI_SERVICE_URL || "http://localhost:8000";
+const API_BASE_URL = getAIServiceUrl();
 
 // ============ WORKSPACE STATS ============
 
@@ -71,6 +72,10 @@ export interface Citation {
   timestamp_start?: number;
   timestamp_end?: number;
   url?: string;
+  source_score?: number;
+  rerank_score?: number;
+  source_title?: string;
+  support_span?: string;
 }
 
 export interface QueryResponse {
@@ -79,6 +84,8 @@ export interface QueryResponse {
   citations: Citation[];
   confidence: number;
   web_answer?: string;
+  answer_mode?: string;
+  grounded?: boolean;
 }
 
 export function useAskSage() {
@@ -92,8 +99,7 @@ export function useAskSage() {
       document_ids?: string[];
       use_web_search?: boolean;
       max_contexts?: number;
-      /** User's OpenRouter API key for using their own credits */
-      user_openrouter_key?: string;
+      strict_grounding?: boolean;
       /** User's preferred model (e.g., "deepseek/deepseek-r1-0528:free") */
       user_model?: string;
     } = {}
@@ -108,12 +114,9 @@ export function useAskSage() {
         document_ids: options.document_ids,
         use_web_search: options.use_web_search ?? true,
         max_contexts: options.max_contexts ?? 10,
+        strict_grounding: options.strict_grounding ?? false,
       };
       
-      // Add optional OpenRouter preferences
-      if (options.user_openrouter_key) {
-        requestBody.user_openrouter_key = options.user_openrouter_key;
-      }
       if (options.user_model) {
         requestBody.user_model = options.user_model;
       }
@@ -148,6 +151,7 @@ export function useAskSage() {
       document_ids?: string[];
       use_web_search?: boolean;
       max_contexts?: number;
+      strict_grounding?: boolean;
     } = {}
   ): Promise<void> => {
     setIsLoading(true);
@@ -162,6 +166,7 @@ export function useAskSage() {
           document_ids: options.document_ids,
           use_web_search: options.use_web_search ?? true,
           max_contexts: options.max_contexts ?? 10,
+          strict_grounding: options.strict_grounding ?? false,
           stream: true,
         }),
       });
@@ -306,11 +311,11 @@ export function useFileUpload() {
 }
 
 export function useUrlProcessing() {
-    const processUrl = async (url: string, _userId: string) => {
+    const processUrl = async (url: string, userId?: string) => {
         const response = await fetch(`${API_BASE_URL}/api/process-url`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url })
+            body: JSON.stringify({ url, user_id: userId })
         });
         
         if (!response.ok) {
@@ -324,7 +329,7 @@ export function useUrlProcessing() {
     return { processUrl };
 }
 
-export function useDocumentProcessing() {
+export function useDocumentProcessing(userId?: string) {
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -333,7 +338,7 @@ export function useDocumentProcessing() {
     setError(null);
     try {
       // Trigger reprocessing via the API if needed
-      const response = await fetch(`${API_BASE_URL}/api/status/${documentId}`);
+      const response = await fetch(`${API_BASE_URL}/api/status/${documentId}?user_id=${encodeURIComponent(userId ?? "")}`);
       if (response.ok) {
         return { success: true };
       } else {
@@ -352,7 +357,7 @@ export function useDocumentProcessing() {
     setIsProcessing(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/document/${documentId}`, {
+      const response = await fetch(`${API_BASE_URL}/api/document/${documentId}?user_id=${encodeURIComponent(userId ?? "")}`, {
         method: "DELETE",
       });
       if (response.ok) {
@@ -374,7 +379,7 @@ export function useDocumentProcessing() {
     setIsProcessing(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/documents/batch-delete`, {
+      const response = await fetch(`${API_BASE_URL}/api/documents/batch-delete?user_id=${encodeURIComponent(userId ?? "")}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ document_ids: documentIds }),
@@ -397,7 +402,7 @@ export function useDocumentProcessing() {
   return { processDocument, deleteDocument, deleteDocumentsBatch, isProcessing, error };
 }
 
-export function useDocument(documentId: string | undefined) {
+export function useDocument(documentId: string | undefined, userId?: string) {
   const [document, setDocument] = useState<any | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -410,7 +415,7 @@ export function useDocument(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/api/status/${documentId}`);
+        const response = await fetch(`${API_BASE_URL}/api/status/${documentId}?user_id=${encodeURIComponent(userId ?? "")}`);
         if (response.ok) {
           const data = await response.json();
           setDocument(data);
@@ -427,12 +432,12 @@ export function useDocument(documentId: string | undefined) {
     if (documentId) {
       fetchDocument();
     }
-  }, [documentId]);
+  }, [documentId, userId]);
 
   return { document, isLoading, error };
 }
 
-export function useDocumentGraph(documentId: string | undefined) {
+export function useDocumentGraph(documentId: string | undefined, userId?: string) {
   const [graphData, setGraphData] = useState<any | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -445,7 +450,7 @@ export function useDocumentGraph(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/graph/document/${documentId}?include_chunks=false&include_entities=true&max_nodes=100`);
+        const response = await fetch(`${API_BASE_URL}/graph/document/${documentId}?include_chunks=false&include_entities=true&max_nodes=100&user_id=${encodeURIComponent(userId ?? "")}`);
         if (response.ok) {
           const data = await response.json();
           setGraphData(data);
@@ -462,12 +467,12 @@ export function useDocumentGraph(documentId: string | undefined) {
     if (documentId) {
       fetchGraph();
     }
-  }, [documentId]);
+  }, [documentId, userId]);
 
   return { graphData, isLoading, error };
 }
 
-export function useDocumentChunks(documentId: string | undefined) {
+export function useDocumentChunks(documentId: string | undefined, userId?: string) {
   const [chunks, setChunks] = useState<any[] | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -480,7 +485,7 @@ export function useDocumentChunks(documentId: string | undefined) {
       setError(null);
       
       try {
-        const response = await fetch(`${API_BASE_URL}/api/document/${documentId}/chunks`);
+        const response = await fetch(`${API_BASE_URL}/api/document/${documentId}/chunks?user_id=${encodeURIComponent(userId ?? "")}`);
         if (response.ok) {
           const data = await response.json();
           setChunks(data);
@@ -497,7 +502,7 @@ export function useDocumentChunks(documentId: string | undefined) {
     if (documentId) {
       fetchChunks();
     }
-  }, [documentId]);
+  }, [documentId, userId]);
 
   return { chunks, isLoading, error };
 }
@@ -790,10 +795,11 @@ export function useOpenRouterModels() {
     setIsLoading(true);
     setError(null);
     try {
-      const url = apiKey 
-        ? `${API_BASE_URL}/llm/models/all?api_key=${encodeURIComponent(apiKey)}`
-        : `${API_BASE_URL}/llm/models/all`;
-      const response = await fetch(url);
+      const response = await fetch(`${API_BASE_URL}/llm/models/all`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(apiKey ? { apiKey } : {}),
+      });
       if (response.ok) {
         const data = await response.json();
         if (data.error) {
@@ -831,10 +837,11 @@ export function useFreeOpenRouterModels() {
     setIsLoading(true);
     setError(null);
     try {
-      const url = apiKey 
-        ? `${API_BASE_URL}/llm/models/free?api_key=${encodeURIComponent(apiKey)}`
-        : `${API_BASE_URL}/llm/models/free`;
-      const response = await fetch(url);
+      const response = await fetch(`${API_BASE_URL}/llm/models/free`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(apiKey ? { apiKey } : {}),
+      });
       if (response.ok) {
         const data = await response.json();
         if (data.error) {
@@ -955,11 +962,9 @@ export function useTestGeneration() {
 // ============ USER OPENROUTER KEY HOOK ============
 
 /**
- * Hook to fetch user's OpenRouter API key from Convex
- * This is used to pass the user's key to the AI service for LLM calls
+ * Legacy hook kept for compatibility; stored API keys are no longer returned to the browser.
  */
 export function useUserOpenRouterKey(userId: string | undefined) {
-  const [apiKey, setApiKey] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -972,19 +977,21 @@ export function useUserOpenRouterKey(userId: string | undefined) {
       }
 
       try {
-        // Try to dynamically import Convex and fetch the key
+        // Try to dynamically import Convex and fetch model preferences only
         const { api } = await import("../../../convex/_generated/api");
         const { ConvexHttpClient } = await import("convex/browser");
         
         // Create a Convex HTTP client for one-off queries
-        const convexUrl = import.meta.env.VITE_CONVEX_URL || "https://standing-dolphin-25.convex.cloud";
+        const convexUrl = import.meta.env.VITE_CONVEX_URL;
+        if (!convexUrl) {
+          throw new Error("VITE_CONVEX_URL is not configured");
+        }
         const client = new ConvexHttpClient(convexUrl);
         
-        const result = await client.query(api.users.getUserOpenRouterKey, { userId });
+        const result = await client.query(api.users.getUserLLMPreferences, { userId });
         
-        if (result) {
-          setApiKey(result.apiKey);
-          setModel(result.model);
+        if (result?.openrouterModel) {
+          setModel(result.openrouterModel);
         }
       } catch (err) {
         // Convex not available or query failed - this is expected in some cases
@@ -998,5 +1005,5 @@ export function useUserOpenRouterKey(userId: string | undefined) {
     fetchKey();
   }, [userId]);
 
-  return { apiKey, model, isLoading, error };
+  return { apiKey: null, model, isLoading, error };
 }

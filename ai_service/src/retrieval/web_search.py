@@ -7,7 +7,13 @@ import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
-from tavily import TavilyClient
+try:
+    from tavily import TavilyClient
+
+    _tavily_available = True
+except ImportError:
+    TavilyClient = None  # type: ignore
+    _tavily_available = False
 
 from ..config.settings import settings
 
@@ -58,7 +64,7 @@ class WebSearchRetriever:
     def client(self) -> TavilyClient:
         """Get Tavily client."""
         if self._client is None:
-            if not self.api_key:
+            if not self.api_key or not _tavily_available:
                 raise ValueError("Tavily API key not configured")
             self._client = TavilyClient(api_key=self.api_key)
         return self._client
@@ -66,7 +72,7 @@ class WebSearchRetriever:
     @property
     def is_configured(self) -> bool:
         """Check if web search is configured."""
-        return bool(self.api_key)
+        return bool(self.api_key) and _tavily_available
 
     async def search(
         self,

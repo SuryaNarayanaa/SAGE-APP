@@ -26,12 +26,14 @@ from ..middleware.observability import (
     ObservabilityMiddleware,
     SecurityHeadersMiddleware,
 )
+from ..middleware.auth import APIKeyAuthMiddleware, get_request_user_context
 from ..middleware.rate_limit import (
     RateLimitMiddleware,
     RequestValidationMiddleware,
     rate_limiter,
 )
 from ..services.convex_client import ConvexClient
+from ..services.ingestion_queue import ingestion_queue
 from ..utils.cache import cache_manager
 from .dependencies import init_dependencies
 from .routes.batch import router as batch_router
@@ -138,6 +140,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await cache_manager.start_cleanup_task()
     logger.info("✓ Cache manager started")
 
+    await ingestion_queue.start()
+    logger.info("✓ Ingestion queue started")
+
     # Preload models (optional, for faster first request)
     if not settings.api_debug:
         asyncio.create_task(preload_models())
@@ -155,6 +160,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Stop cache cleanup
     await cache_manager.stop_cleanup_task()
+    await ingestion_queue.stop()
 
     # Close connections
     await neo4j_client.close()
@@ -233,6 +239,10 @@ app.add_middleware(RequestValidationMiddleware)
 # Replaces basic RequestLoggingMiddleware with production-grade observability
 app.add_middleware(ObservabilityMiddleware)
 
+# API-key auth when enabled. Added after observability so request context is available
+# before route handlers while still allowing public endpoints when disabled.
+app.add_middleware(APIKeyAuthMiddleware)
+
 # Rate limiting
 app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 
@@ -241,18 +251,33 @@ app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 # responses from other middlewares (like rate limiting)
 origins = [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
 # Add common local development origins if not present
-dev_origins = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000", "http://127.0.0.1:3000"]
+dev_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
 for do in dev_origins:
     if do not in origins and settings.api_debug:
         origins.append(do)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins if not settings.api_debug else ["*"] if settings.cors_origins == "*" else origins,
+    allow_origins=origins
+    if not settings.api_debug
+    else ["*"]
+    if settings.cors_origins == "*"
+    else origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID", "X-Response-Time-Ms", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"],
+    expose_headers=[
+        "X-Request-ID",
+        "X-Response-Time-Ms",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+    ],
 )
 
 
@@ -374,6 +399,7 @@ async def get_config() -> dict[str, Any]:
             "vector_top_k": settings.vector_search_top_k,
             "graph_depth": settings.graph_search_depth,
             "hybrid_weights": {
+                "lexical": settings.hybrid_weight_lexical,
                 "vector": settings.hybrid_weight_vector,
                 "graph": settings.hybrid_weight_graph,
                 "web": settings.hybrid_weight_web,
@@ -396,6 +422,7 @@ async def get_stats() -> dict[str, Any]:
     job_stats = {
         "total": len(jobs),
         "pending": sum(1 for j in jobs if j.status.value == "pending"),
+        "queued": sum(1 for j in jobs if j.status.value == "queued"),
         "running": sum(1 for j in jobs if j.status.value == "running"),
         "completed": sum(1 for j in jobs if j.status.value == "completed"),
         "failed": sum(1 for j in jobs if j.status.value == "failed"),
@@ -404,11 +431,18 @@ async def get_stats() -> dict[str, Any]:
     # Get cache stats
     cache_stats = cache_manager.get_stats()
 
-    return {"jobs": job_stats, "cache": cache_stats}
+    return {
+        "jobs": job_stats,
+        "queue": {
+            "depth": ingestion_queue.size,
+            "workers": settings.ingestion_queue_workers,
+        },
+        "cache": cache_stats,
+    }
 
 
 @app.get("/workspace/stats", tags=["system"])
-async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
+async def get_workspace_stats(request: Request, user_id: str | None = None) -> dict[str, Any]:
     """
     Get comprehensive workspace statistics.
 
@@ -416,6 +450,8 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
     and other workspace data for the dashboard.
     """
     try:
+        auth_user = get_request_user_context(request)
+        effective_user_id = auth_user.user_id if auth_user else user_id
         stats = {
             "documents": {
                 "total": 0,
@@ -440,31 +476,31 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
         # Get document stats from Neo4j
         try:
             async with neo4j_client.session() as session:
+                scope_all_documents = not effective_user_id or effective_user_id == "anonymous"
                 # Document counts by status
                 where_clause = ""
                 params = {}
-                if user_id and user_id != "anonymous":
-                    where_clause = (
-                        "WHERE d.user_id = $user_id OR d.user_id IS NULL OR d.user_id = 'anonymous'"
-                    )
-                    params["user_id"] = user_id
+                if not scope_all_documents:
+                    where_clause = "WHERE d.user_id = $user_id"
+                    params["user_id"] = effective_user_id
 
                 doc_query = f"""
                 MATCH (d:SourceDocument)
                 {where_clause}
-                RETURN d.status as status, d.file_type as file_type, count(d) as count
+                RETURN d.id as document_id, d.status as status, d.file_type as file_type
                 """
                 result = await session.run(doc_query, **params)
                 total_docs = 0
                 by_status = {}
                 by_type = {}
+                document_ids: list[str] = []
                 async for record in result:
-                    count = record["count"]
                     status = record["status"] or "unknown"
                     file_type = record["file_type"] or "unknown"
-                    total_docs += count
-                    by_status[status] = by_status.get(status, 0) + count
-                    by_type[file_type] = by_type.get(file_type, 0) + count
+                    total_docs += 1
+                    by_status[status] = by_status.get(status, 0) + 1
+                    by_type[file_type] = by_type.get(file_type, 0) + 1
+                    document_ids.append(record["document_id"])
 
                 stats["documents"]["total"] = total_docs
                 stats["documents"]["by_status"] = by_status
@@ -473,9 +509,13 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
                 # Entity counts by type
                 entity_query = """
                 MATCH (e:Entity)
+                WHERE $document_ids IS NULL OR e.source_document_id IN $document_ids
                 RETURN e.entity_type as type, count(e) as count
                 """
-                result = await session.run(entity_query)
+                result = await session.run(
+                    entity_query,
+                    document_ids=None if scope_all_documents else document_ids,
+                )
                 total_entities = 0
                 by_type = {}
                 async for record in result:
@@ -488,14 +528,28 @@ async def get_workspace_stats(user_id: str | None = None) -> dict[str, Any]:
                 stats["entities"]["by_type"] = by_type
 
                 # Chunk count
-                chunk_query = "MATCH (c:ContentChunk) RETURN count(c) as count"
-                result = await session.run(chunk_query)
+                chunk_query = """
+                MATCH (c:ContentChunk)
+                WHERE $document_ids IS NULL OR c.document_id IN $document_ids
+                RETURN count(c) as count
+                """
+                result = await session.run(
+                    chunk_query,
+                    document_ids=None if scope_all_documents else document_ids,
+                )
                 record = await result.single()
                 stats["chunks"]["total"] = record["count"] if record else 0
 
                 # Relationship count
-                rel_query = "MATCH ()-[r]->() RETURN count(r) as count"
-                result = await session.run(rel_query)
+                rel_query = """
+                MATCH (c:ContentChunk)-[r]-()
+                WHERE $document_ids IS NULL OR c.document_id IN $document_ids
+                RETURN count(DISTINCT r) as count
+                """
+                result = await session.run(
+                    rel_query,
+                    document_ids=None if scope_all_documents else document_ids,
+                )
                 record = await result.single()
                 stats["relationships"]["total"] = record["count"] if record else 0
 

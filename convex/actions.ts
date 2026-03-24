@@ -1,12 +1,63 @@
 import { v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { internal, api } from "./_generated/api";
-import { Id } from "./_generated/dataModel";
+import type { Id } from "./_generated/dataModel";
+import { getAIServiceUrl } from "./config";
 
-// Configuration for Python AI service
-// Note: In Convex actions, environment variables should be accessed via process.env
-// but we need to handle the case where it might not be available
-const AI_SERVICE_URL = "http://localhost:8000";
+async function buildWebhookHeaders(payload: string): Promise<Record<string, string>> {
+  const secret = process.env.WEBHOOK_SECRET?.trim();
+  if (!secret) {
+    throw new Error("WEBHOOK_SECRET is not configured");
+  }
+
+  const data = new TextEncoder().encode(payload);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, data);
+  const hex = Array.from(new Uint8Array(signature))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  return {
+    "Content-Type": "application/json",
+    "X-Webhook-Signature": hex,
+  };
+}
+
+async function buildInternalAuthHeaders(
+  userId: string,
+  workspaceId?: string,
+): Promise<Record<string, string>> {
+  const secret = process.env.WEBHOOK_SECRET?.trim();
+  if (!secret) {
+    throw new Error("WEBHOOK_SECRET is not configured");
+  }
+
+  const payload = `${userId}:${workspaceId ?? ""}`;
+  const data = new TextEncoder().encode(payload);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, data);
+  const hex = Array.from(new Uint8Array(signature))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  return {
+    "X-Sage-Internal-User": userId,
+    ...(workspaceId ? { "X-Sage-Internal-Workspace": workspaceId } : {}),
+    "X-Sage-Internal-Signature": hex,
+  };
+}
 
 // Type definitions for AI service responses
 interface ProcessUrlResponse {
@@ -14,11 +65,6 @@ interface ProcessUrlResponse {
   message?: string;
   chunk_count?: number;
   entity_count?: number;
-}
-
-interface ProcessResponse {
-  success: boolean;
-  message?: string;
 }
 
 interface TriggerProcessingResult {
@@ -40,6 +86,7 @@ export const triggerDocumentProcessing = action({
   },
   handler: async (ctx, args): Promise<TriggerProcessingResult> => {
     try {
+      const aiServiceUrl = getAIServiceUrl();
       // Get document details
       const document = await ctx.runQuery(api.documents.getDocument, {
         documentId: args.documentId,
@@ -61,11 +108,16 @@ export const triggerDocumentProcessing = action({
         if (!url) {
           throw new Error("URL not found in document metadata");
         }
+        const authHeaders = await buildInternalAuthHeaders(
+          document.userId,
+          document.workspaceId,
+        );
 
-        const response: Response = await fetch(`${AI_SERVICE_URL}/api/process-url`, {
+        const response: Response = await fetch(`${aiServiceUrl}/api/process-url`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            ...authHeaders,
           },
           body: JSON.stringify({
             url,
@@ -114,20 +166,25 @@ export const triggerDocumentProcessing = action({
         jobType: args.processingType || "full",
         progress: 0,
       });
+      const authHeaders = await buildInternalAuthHeaders(
+        document.userId,
+        document.workspaceId,
+      );
 
       // Call Python AI service with the file URL
-      const response = await fetch(`${AI_SERVICE_URL}/api/process`, {
+      const response = await fetch(`${aiServiceUrl}/api/process`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...authHeaders,
         },
         body: JSON.stringify({
           storage_id: document.storageId,
           document_id: args.documentId,
           filename: document.filename,
           file_type: document.fileType,
+          job_id: jobId,
           file_url: fileUrl,
-          callback_url: "/webhook/processing-complete",
         }),
       });
 
@@ -137,11 +194,6 @@ export const triggerDocumentProcessing = action({
       }
 
       await response.json();
-      await ctx.runMutation(internal.internal.updateJobStatus, {
-        jobId: jobId as any,
-        status: "running",
-        progress: 10,
-      });
 
       return {
         success: true,
@@ -173,19 +225,24 @@ export const queryAI = action({
     question: v.string(),
     documentIds: v.optional(v.array(v.id("documents"))),
     useWebSearch: v.optional(v.boolean()),
+    strictGrounding: v.optional(v.boolean()),
   },
   handler: async (_ctx, args) => {
     try {
+      const aiServiceUrl = getAIServiceUrl();
+      const authHeaders = await buildInternalAuthHeaders(args.userId);
       // Call Python AI service for answer generation
-      const response = await fetch(`${AI_SERVICE_URL}/query/ask`, {
+      const response = await fetch(`${aiServiceUrl}/query/ask`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...authHeaders,
         },
         body: JSON.stringify({
           question: args.question,
           document_ids: args.documentIds?.map(id => id.toString()),
           use_web_search: args.useWebSearch ?? true,
+          strict_grounding: args.strictGrounding ?? false,
           max_contexts: 10,
         }),
       });
@@ -211,6 +268,8 @@ export const queryAI = action({
         })) || [],
         confidence: result.confidence,
         webAnswer: result.web_answer,
+        answerMode: result.answer_mode,
+        grounded: result.grounded,
       };
     } catch (error) {
       console.error("Error querying AI:", error);
@@ -227,17 +286,20 @@ export const queryAIStream = action({
     question: v.string(),
     documentIds: v.optional(v.array(v.id("documents"))),
     useWebSearch: v.optional(v.boolean()),
+    strictGrounding: v.optional(v.boolean()),
   },
   handler: async (_ctx, args) => {
+    const aiServiceUrl = getAIServiceUrl();
     // Note: Convex actions don't support streaming responses directly
     // For streaming, the frontend should call the AI service directly
     // This action returns the endpoint URL for the frontend to use
     return {
-      streamUrl: `${AI_SERVICE_URL}/query/ask-stream`,
+      streamUrl: `${aiServiceUrl}/query/ask-stream`,
       params: {
         question: args.question,
         document_ids: args.documentIds?.map(id => id.toString()),
         use_web_search: args.useWebSearch ?? true,
+        strict_grounding: args.strictGrounding ?? false,
       },
     };
   },
@@ -255,7 +317,8 @@ export const searchDocuments = action({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/query/search`, {
+      const aiServiceUrl = getAIServiceUrl();
+      const response = await fetch(`${aiServiceUrl}/query/search`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -311,6 +374,7 @@ export const extractEntities = internalAction({
   },
   handler: async (ctx, args): Promise<ExtractEntitiesResult> => {
     try {
+      const aiServiceUrl = getAIServiceUrl();
       // Get document and chunks
       const document = await ctx.runQuery(api.documents.getDocument, {
         documentId: args.documentId,
@@ -325,7 +389,7 @@ export const extractEntities = internalAction({
       });
 
       // Call Python AI service for entity extraction
-      const response: Response = await fetch(`${AI_SERVICE_URL}/graph/extract-entities`, {
+      const response: Response = await fetch(`${aiServiceUrl}/graph/extract-entities`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -378,6 +442,7 @@ export const buildKnowledgeGraph = internalAction({
   },
   handler: async (ctx, args) => {
     try {
+      const aiServiceUrl = getAIServiceUrl();
       const jobId = await ctx.runMutation(internal.internal.createJob, {
         documentId: args.documentId,
         jobType: "graph_building",
@@ -385,7 +450,7 @@ export const buildKnowledgeGraph = internalAction({
       });
 
       // Call Python AI service to build knowledge graph
-      const response = await fetch(`${AI_SERVICE_URL}/graph/build`, {
+      const response = await fetch(`${aiServiceUrl}/graph/build`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -433,7 +498,8 @@ export const getGraphVisualization = action({
       if (args.documentId) params.append("document_id", args.documentId);
       if (args.depth) params.append("depth", args.depth.toString());
 
-      const response = await fetch(`${AI_SERVICE_URL}/graph/visualize?${params}`, {
+      const aiServiceUrl = getAIServiceUrl();
+      const response = await fetch(`${aiServiceUrl}/graph/visualize?${params}`, {
         method: "GET",
       });
 
@@ -457,7 +523,7 @@ export const checkAIServiceHealth = action({
   args: {},
   handler: async () => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/health`, {
+      const response = await fetch(`${getAIServiceUrl()}/health`, {
         method: "GET",
       });
 
@@ -493,14 +559,13 @@ export const deleteFromAIService = internalAction({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/api/webhook/delete`, {
+      const payload = JSON.stringify({
+        document_id: args.documentId,
+      });
+      const response = await fetch(`${getAIServiceUrl()}/api/webhook/delete`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          document_id: args.documentId,
-        }),
+        headers: await buildWebhookHeaders(payload),
+        body: payload,
       });
 
       if (!response.ok) {
@@ -532,14 +597,13 @@ export const batchDeleteFromAIService = internalAction({
   },
   handler: async (_ctx, args) => {
     try {
-      const response = await fetch(`${AI_SERVICE_URL}/api/webhook/batch-delete`, {
+      const payload = JSON.stringify({
+        document_ids: args.documentIds,
+      });
+      const response = await fetch(`${getAIServiceUrl()}/api/webhook/batch-delete`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          document_ids: args.documentIds,
-        }),
+        headers: await buildWebhookHeaders(payload),
+        body: payload,
       });
 
       if (!response.ok) {

@@ -17,11 +17,13 @@ import { VideoTutorials } from "@/components/Support/VideoTutorials"
 import { CustomerSupport } from "@/components/Support/CustomerSupport"
 import { useAuth } from "@/providers/AuthProvider"
 import { useUserDocuments, useWorkspaceStats } from "@/hooks/useAPI"
+import { getAIServiceUrl } from "@/lib/config"
 
 /**
  * ROOT APP COMPONENT - Integrated with Convex Auth
  */
 export function App() {
+  const aiServiceUrl = getAIServiceUrl()
   const [isInitializing, setIsInitializing] = React.useState(true)
   const [backendStatus, setBackendStatus] = React.useState<"checking" | "online" | "offline">("checking")
 
@@ -44,7 +46,7 @@ export function App() {
   React.useEffect(() => {
     const checkBackend = async () => {
       try {
-        const response = await fetch("http://localhost:8000/health", {
+        const response = await fetch(`${aiServiceUrl}/health`, {
           method: "GET",
           signal: AbortSignal.timeout(5000) // 5 second timeout
         })
@@ -56,7 +58,7 @@ export function App() {
       }
     }
     checkBackend()
-  }, [])
+  }, [aiServiceUrl])
 
   const handleLogout = async () => {
     await signOut()
@@ -102,7 +104,7 @@ export function App() {
           </div>
           <p className="text-sm font-medium text-foreground">AI Service Offline</p>
           <p className="text-xs text-muted-foreground">
-            Cannot connect to the AI service at localhost:8000. Please ensure the backend is running.
+            Cannot connect to the AI service at {aiServiceUrl}. Please ensure the backend is running.
           </p>
           <code className="text-[10px] bg-muted/50 px-3 py-2 rounded-lg font-mono text-muted-foreground">
             cd ai_service && uvicorn src.api.main:app --reload
@@ -148,6 +150,7 @@ export function App() {
             isLoading={docsLoading && documents === undefined}
             error={docsError}
             onRefresh={() => { refreshDocs(); refreshStats(); }}
+            userId={userId}
           />
         } />
         <Route path="/documents/:documentId" element={

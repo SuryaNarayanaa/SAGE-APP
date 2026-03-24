@@ -4,6 +4,9 @@ Handles file downloads from Convex storage and webhook callbacks.
 """
 
 import atexit
+import hashlib
+import hmac
+import json
 import logging
 import tempfile
 from dataclasses import dataclass
@@ -16,6 +19,14 @@ import httpx
 from ..config.settings import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_convex_id(value: Any) -> Optional[str]:
+    """Return a string ID when present."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 @dataclass
@@ -483,8 +494,33 @@ class ConvexClient:
             True if successful
         """
         try:
+            normalized_citations = []
+            for citation in citations:
+                normalized_citations.append(
+                    {
+                        "queryId": query_id,
+                        "sourceType": citation.get("source_type", "document"),
+                        "sourceFile": citation.get("source_title")
+                        or citation.get("url")
+                        or citation.get("document_id")
+                        or "Source",
+                        "documentId": _normalize_convex_id(citation.get("document_id")),
+                        # Retrieved chunk IDs are Neo4j IDs today, not Convex chunk IDs.
+                        "url": citation.get("url"),
+                        "snippet": citation.get("snippet", ""),
+                        "relevanceScore": citation.get("score"),
+                        "sourceScore": citation.get("score"),
+                        "rerankScore": citation.get("rerank_score"),
+                        "sourceTitle": citation.get("source_title"),
+                        "supportSpan": citation.get("support_span"),
+                        "pageNumber": citation.get("page_number"),
+                        "timestampStart": citation.get("timestamp_start"),
+                        "timestampEnd": citation.get("timestamp_end"),
+                    }
+                )
             result = await self.call_mutation(
-                "queries:saveCitations", {"queryId": query_id, "citations": citations}
+                "queries:saveCitations",
+                {"queryId": query_id, "citations": normalized_citations},
             )
             return result is not None
         except Exception as e:
@@ -522,10 +558,6 @@ class ConvexClient:
             ... )
         """
         try:
-            import hashlib
-            import hmac
-            import json
-
             # Prepare payload
             payload = {
                 "documentId": document_id,
@@ -572,6 +604,59 @@ class ConvexClient:
         except Exception as e:
             # Log but don't fail - progress updates are non-critical
             logger.debug(f"Progress update failed (non-critical): {e}")
+            return False
+
+    async def update_job_status(
+        self,
+        job_id: str,
+        status: str,
+        *,
+        progress: int | None = None,
+        error: Optional[str] = None,
+        result: Optional[dict] = None,
+    ) -> bool:
+        """
+        Notify Convex service of job status changes.
+        """
+        try:
+            payload: dict[str, Any] = {"jobId": job_id, "status": status}
+            if progress is not None:
+                payload["progress"] = progress
+            if error:
+                payload["error"] = error
+            if result:
+                payload["result"] = result
+
+            payload_str = json.dumps(payload)
+            webhook_secret = settings.webhook_secret or "dev-webhook-secret-change-in-production"
+            signature = hmac.new(
+                webhook_secret.encode(),
+                payload_str.encode(),
+                hashlib.sha256,
+            ).hexdigest()
+
+            webhook_url = f"{self.convex_url}/webhook/job-status"
+
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    webhook_url,
+                    content=payload_str,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Webhook-Signature": signature,
+                    },
+                    timeout=10.0,
+                )
+                if response.status_code == 200:
+                    return True
+                logger.warning(
+                    "Job status webhook failed with status %s: %s",
+                    response.status_code,
+                    response.text,
+                )
+                return False
+        except Exception as e:
+            logger.debug(f"Job status update failed (non-critical): {e}")
             return False
 
     async def track_usage(

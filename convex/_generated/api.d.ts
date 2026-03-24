@@ -22,6 +22,7 @@ import type * as billing_stripe from "../billing/stripe.js";
 import type * as billing_usage from "../billing/usage.js";
 import type * as chunks from "../chunks.js";
 import type * as citations from "../citations.js";
+import type * as config from "../config.js";
 import type * as documents from "../documents.js";
 import type * as entities from "../entities.js";
 import type * as helpers from "../helpers.js";
@@ -59,6 +60,7 @@ declare const fullApi: ApiFromModules<{
   "billing/usage": typeof billing_usage;
   chunks: typeof chunks;
   citations: typeof citations;
+  config: typeof config;
   documents: typeof documents;
   entities: typeof entities;
   helpers: typeof helpers;

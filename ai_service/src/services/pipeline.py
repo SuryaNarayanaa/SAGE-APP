@@ -247,9 +247,18 @@ class EnhancedIngestionPipeline:
         """Generate embeddings with caching."""
         embeddings = []
         texts = [c.content for c in chunks]
+        await embedding_generator.ensure_backend_selected()
+        embedding_provider = embedding_generator.provider_name
+        embedding_model = embedding_generator.active_model_name
+        embedding_version = embedding_generator.embedding_version
 
         # Check cache
-        cached = await cache_manager.embeddings.get_batch(texts)
+        cached = await cache_manager.embeddings.get_batch(
+            texts,
+            provider=embedding_provider,
+            model=embedding_model,
+            version=embedding_version,
+        )
 
         # Find uncached
         uncached_indices = []
@@ -270,7 +279,13 @@ class EnhancedIngestionPipeline:
             # Update cache and results
             for idx, embedding in zip(uncached_indices, new_embeddings):
                 embeddings[idx] = embedding
-                await cache_manager.embeddings.set(texts[idx], embedding)
+                await cache_manager.embeddings.set(
+                    texts[idx],
+                    embedding,
+                    provider=embedding_provider,
+                    model=embedding_model,
+                    version=embedding_version,
+                )
 
             # Update progress
             progress = len(uncached_texts) / len(texts) * 100

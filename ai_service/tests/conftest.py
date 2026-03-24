@@ -40,24 +40,24 @@ def sample_text_file(temp_dir: Path) -> Path:
     file_path.write_text(
         """
         SAGE AI Service Test Document
-        
+
         This is a sample document for testing the ingestion pipeline.
         It contains multiple paragraphs and sections.
-        
+
         ## Section 1: Introduction
-        
+
         The SAGE system is designed to process multimodal documents
         and extract knowledge for a Graph RAG system.
-        
+
         ## Section 2: Features
-        
+
         - Document parsing (PDF, images, audio, video)
         - Entity extraction and relationship detection
         - Vector and graph-based retrieval
         - LLM-powered answer generation
-        
+
         ## Section 3: Architecture
-        
+
         The system consists of:
         1. Ingestion layer for document processing
         2. Knowledge graph for entity storage
@@ -94,6 +94,8 @@ def mock_settings():
 
         embedding_model: str = "all-MiniLM-L6-v2"
         embedding_dimensions: int = 384
+        embedding_backend: str = "local"
+        embedding_version: str = "test-v1"
 
         tavily_api_key: str = "test_key"
 
@@ -118,9 +120,11 @@ def mock_settings():
 
         vector_search_top_k: int = 10
         graph_search_depth: int = 2
+        hybrid_weight_lexical: float = 0.35
         hybrid_weight_vector: float = 0.5
         hybrid_weight_graph: float = 0.3
         hybrid_weight_web: float = 0.2
+        hybrid_fusion_k: int = 60
 
     return MockSettings()
 

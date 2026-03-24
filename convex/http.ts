@@ -413,7 +413,6 @@ http.route({
           break;
 
         case "invoice.payment_succeeded":
-          const invoice = event.data.object;
           // Find workspace by subscription ID?
           // For now we assume metadata is on subscription, but invoice might not have it directly
           // We'd need to look up workspace by stripeSubscriptionId in DB
@@ -421,7 +420,6 @@ http.route({
           break;
           
         case "customer.subscription.deleted":
-           const subscription = event.data.object;
            // We need to find the workspace associated with this subscription
            // This requires a query by subscription ID, which we haven't exposed as internalQuery yet
            // But we can add a simple cleanup task or rely on periodic sync

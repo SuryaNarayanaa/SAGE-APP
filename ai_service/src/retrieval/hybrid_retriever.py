@@ -1,20 +1,28 @@
 """
 Hybrid retriever that combines multiple retrieval strategies.
-Merges results from vector, graph, and web search.
+Merges results from lexical, vector, graph, and web search.
 """
 
 import asyncio
+import json
 import logging
+from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
 from ..config.settings import settings
 from ..knowledge_graph.models import Entity
-from .graph_search import GraphSearchRetriever, graph_retriever
+from ..utils.cache import cache_manager
+from .graph_search import GraphSearchRetriever
+from .graph_search import graph_retriever as default_graph_retriever
+from .lexical_search import LexicalSearchRetriever
+from .lexical_search import lexical_retriever as default_lexical_retriever
 from .query_enhancement import QueryProcessor, query_processor
-from .vector_search import VectorSearchRetriever, vector_retriever
-from .web_search import WebSearchRetriever, web_retriever
+from .vector_search import VectorSearchRetriever
+from .vector_search import vector_retriever as default_vector_retriever
+from .web_search import WebSearchRetriever
+from .web_search import web_retriever as default_web_retriever
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +30,7 @@ logger = logging.getLogger(__name__)
 class RetrievalSource(str, Enum):
     """Source of retrieved content."""
 
+    LEXICAL = "lexical"
     VECTOR = "vector"
     GRAPH = "graph"
     WEB = "web"
@@ -43,6 +52,17 @@ class RetrievedContext:
     timestamp_start: Optional[float] = None
     timestamp_end: Optional[float] = None
     url: Optional[str] = None
+
+    @property
+    def source_score(self) -> float:
+        """Return the pre-rerank retrieval score when available."""
+        return float(self.metadata.get("original_score", self.score))
+
+    @property
+    def rerank_score(self) -> Optional[float]:
+        """Return the reranker score when available."""
+        value = self.metadata.get("rerank_score")
+        return float(value) if value is not None else None
 
 
 @dataclass
@@ -77,15 +97,21 @@ class HybridSearchResult:
 class HybridRetriever:
     """
     Combines multiple retrieval strategies for comprehensive search.
-    Merges and ranks results from vector, graph, and web search.
+    Merges and ranks results from lexical, vector, graph, and web search.
     """
 
     def __init__(
         self,
+        lexical_retriever_arg: Optional[LexicalSearchRetriever] = None,
         vector_retriever_arg: Optional[VectorSearchRetriever] = None,
         graph_retriever_arg: Optional[GraphSearchRetriever] = None,
         web_retriever_arg: Optional[WebSearchRetriever] = None,
+        lexical_retriever: Optional[LexicalSearchRetriever] = None,
+        vector_retriever: Optional[VectorSearchRetriever] = None,
+        graph_retriever: Optional[GraphSearchRetriever] = None,
+        web_retriever: Optional[WebSearchRetriever] = None,
         processor: Optional[QueryProcessor] = None,
+        lexical_weight: Optional[float] = None,
         vector_weight: Optional[float] = None,
         graph_weight: Optional[float] = None,
         web_weight: Optional[float] = None,
@@ -94,26 +120,32 @@ class HybridRetriever:
         Initialize hybrid retriever.
 
         Args:
+            lexical_retriever_arg: Lexical search instance
             vector_retriever_arg: Vector search instance
             graph_retriever_arg: Graph search instance
             web_retriever_arg: Web search instance
             processor: Query processor instance
+            lexical_weight: Weight for lexical results
             vector_weight: Weight for vector results
             graph_weight: Weight for graph results
             web_weight: Weight for web results
         """
-        self.vector = vector_retriever_arg or vector_retriever
-        self.graph = graph_retriever_arg or graph_retriever
-        self.web = web_retriever_arg or web_retriever
+        self.lexical = lexical_retriever_arg or lexical_retriever or default_lexical_retriever
+        self.vector = vector_retriever_arg or vector_retriever or default_vector_retriever
+        self.graph = graph_retriever_arg or graph_retriever or default_graph_retriever
+        self.web = web_retriever_arg or web_retriever or default_web_retriever
         self.processor = processor or query_processor
 
+        self.lexical_weight = lexical_weight or settings.hybrid_weight_lexical
         self.vector_weight = vector_weight or settings.hybrid_weight_vector
         self.graph_weight = graph_weight or settings.hybrid_weight_graph
         self.web_weight = web_weight or settings.hybrid_weight_web
+        self.fusion_k = settings.hybrid_fusion_k
 
     async def search(
         self,
         query: str,
+        use_lexical: bool = True,
         use_vector: bool = True,
         use_graph: bool = True,
         use_web: bool = True,
@@ -126,6 +158,7 @@ class HybridRetriever:
 
         Args:
             query: Search query
+            use_lexical: Enable lexical search
             use_vector: Enable vector search
             use_graph: Enable graph search
             use_web: Enable web search
@@ -136,8 +169,51 @@ class HybridRetriever:
         Returns:
             HybridSearchResult with merged results
         """
+        cache_filters = {
+            "use_lexical": use_lexical,
+            "use_vector": use_vector,
+            "use_graph": use_graph,
+            "use_web": use_web,
+            "document_ids": sorted(document_ids or []),
+            "entity_hints": sorted(entity_hints or []),
+            "top_k": top_k,
+        }
+        cached = await cache_manager.queries.get(query, "hybrid", cache_filters)
+        if cached:
+            return self._deserialize_result(cached)
+
         result = HybridSearchResult(query=query)
-        all_contexts = []
+        source_contexts: dict[RetrievalSource, list[RetrievedContext]] = defaultdict(list)
+
+        # Lexical search
+        if use_lexical:
+            try:
+                lexical_results = await self.lexical.search(
+                    query=query, top_k=top_k, document_ids=document_ids
+                )
+                lexical_max_score = max((lr.score for lr in lexical_results), default=1.0)
+
+                for lr in lexical_results:
+                    normalized_score = lr.score / lexical_max_score if lexical_max_score else 0.0
+                    ctx = RetrievedContext(
+                        content=lr.chunk.content,
+                        source=RetrievalSource.LEXICAL,
+                        score=normalized_score * self.lexical_weight,
+                        document_id=lr.document_id,
+                        chunk_id=lr.chunk.id,
+                        page_number=lr.chunk.page_number,
+                        timestamp_start=lr.chunk.timestamp_start,
+                        timestamp_end=lr.chunk.timestamp_end,
+                        metadata={
+                            "original_score": lr.score,
+                            "source_score": lr.score,
+                            "normalized_score": normalized_score,
+                            "retrieval_source": RetrievalSource.LEXICAL.value,
+                        },
+                    )
+                    source_contexts[RetrievalSource.LEXICAL].append(ctx)
+            except Exception as e:
+                logger.error(f"Lexical search failed: {e}")
 
         # Vector search
         if use_vector:
@@ -156,9 +232,13 @@ class HybridRetriever:
                         page_number=vr.chunk.page_number,
                         timestamp_start=vr.chunk.timestamp_start,
                         timestamp_end=vr.chunk.timestamp_end,
-                        metadata={"original_score": vr.score},
+                        metadata={
+                            "original_score": vr.score,
+                            "source_score": vr.score,
+                            "retrieval_source": RetrievalSource.VECTOR.value,
+                        },
                     )
-                    all_contexts.append(ctx)
+                    source_contexts[RetrievalSource.VECTOR].append(ctx)
             except Exception as e:
                 logger.error(f"Vector search failed: {e}")
 
@@ -172,21 +252,26 @@ class HybridRetriever:
                     graph_results = await self.graph.search_by_entity(
                         entity_name=entity, include_related=True
                     )
+                    graph_score = self._score_graph_entity_match(entity, graph_results.entities)
 
                     for chunk in graph_results.chunks:
                         ctx = RetrievedContext(
                             content=chunk.content,
                             source=RetrievalSource.GRAPH,
-                            score=settings.similarity_threshold
-                            * self.graph_weight,  # Base score for graph results
+                            score=graph_score * self.graph_weight,
                             document_id=chunk.document_id,
                             chunk_id=chunk.id,
                             page_number=chunk.page_number,
                             timestamp_start=chunk.timestamp_start,
                             timestamp_end=chunk.timestamp_end,
-                            metadata={"entity": entity},
+                            metadata={
+                                "entity": entity,
+                                "original_score": graph_score,
+                                "source_score": graph_score,
+                                "retrieval_source": RetrievalSource.GRAPH.value,
+                            },
                         )
-                        all_contexts.append(ctx)
+                        source_contexts[RetrievalSource.GRAPH].append(ctx)
 
                     result.entities.extend(graph_results.entities)
             except Exception as e:
@@ -208,14 +293,18 @@ class HybridRetriever:
                         metadata={
                             "title": wr.title,
                             "published_date": wr.published_date,
+                            "original_score": wr.score or 0.5,
+                            "source_score": wr.score or 0.5,
+                            "retrieval_source": RetrievalSource.WEB.value,
                         },
                     )
-                    all_contexts.append(ctx)
+                    source_contexts[RetrievalSource.WEB].append(ctx)
             except Exception as e:
                 logger.error(f"Web search failed: {e}")
 
-        # Deduplicate and rank
-        result.contexts = self._deduplicate_and_rank(all_contexts, top_k)
+        # Fuse source-ranked candidates using Reciprocal Rank Fusion (RRF)
+        fused_contexts = self._fuse_ranked_contexts(source_contexts)
+        result.contexts = self._deduplicate_and_rank(fused_contexts, top_k)
 
         # Deduplicate entities
         unique_entities = {e.id: e for e in result.entities}
@@ -223,10 +312,105 @@ class HybridRetriever:
 
         logger.info(
             f"Hybrid search completed: {len(result.contexts)} contexts, "
-            f"{len(result.entities)} entities"
+            f"{len(result.entities)} entities using rrf fusion"
         )
 
+        await cache_manager.queries.set(
+            query,
+            self._serialize_result(result),
+            "hybrid",
+            cache_filters,
+        )
         return result
+
+    def _candidate_key(self, context: RetrievedContext) -> str:
+        """Build a stable identity key for a retrieved context."""
+        if context.chunk_id:
+            return f"chunk:{context.chunk_id}"
+        if context.url:
+            return f"url:{context.url}"
+        normalized = " ".join(context.content.lower().split())
+        return f"text:{normalized[:300]}"
+
+    def _source_weight(self, source: RetrievalSource) -> float:
+        """Return the configured source weight for fusion."""
+        if source == RetrievalSource.LEXICAL:
+            return self.lexical_weight
+        if source == RetrievalSource.VECTOR:
+            return self.vector_weight
+        if source == RetrievalSource.GRAPH:
+            return self.graph_weight
+        return self.web_weight
+
+    def _fuse_ranked_contexts(
+        self, source_contexts: dict[RetrievalSource, list[RetrievedContext]]
+    ) -> list[RetrievedContext]:
+        """Fuse per-source ranked candidates with weighted Reciprocal Rank Fusion."""
+        if not source_contexts:
+            return []
+
+        fused_by_key: dict[str, RetrievedContext] = {}
+
+        for source, contexts in source_contexts.items():
+            source_weight = self._source_weight(source)
+            for rank, context in enumerate(contexts, start=1):
+                candidate_key = self._candidate_key(context)
+                rank_score = source_weight / (self.fusion_k + rank)
+
+                context.metadata = {
+                    **context.metadata,
+                    "source_rank": rank,
+                    "source_weight": source_weight,
+                    "fusion_strategy": "rrf",
+                }
+
+                if candidate_key not in fused_by_key:
+                    fused_by_key[candidate_key] = RetrievedContext(
+                        content=context.content,
+                        source=context.source,
+                        score=rank_score,
+                        metadata={
+                            **context.metadata,
+                            "matched_sources": [source.value],
+                            "rrf_score": rank_score,
+                            "rrf_contributions": {source.value: rank_score},
+                        },
+                        document_id=context.document_id,
+                        chunk_id=context.chunk_id,
+                        page_number=context.page_number,
+                        timestamp_start=context.timestamp_start,
+                        timestamp_end=context.timestamp_end,
+                        url=context.url,
+                    )
+                    continue
+
+                fused = fused_by_key[candidate_key]
+                fused.score += rank_score
+                contributions = dict(fused.metadata.get("rrf_contributions", {}))
+                contributions[source.value] = rank_score
+                matched_sources = set(fused.metadata.get("matched_sources", []))
+                matched_sources.add(source.value)
+
+                # Prefer the highest source score metadata for citation display.
+                if context.source_score > fused.source_score:
+                    fused.content = context.content
+                    fused.source = context.source
+                    fused.document_id = context.document_id
+                    fused.chunk_id = context.chunk_id
+                    fused.page_number = context.page_number
+                    fused.timestamp_start = context.timestamp_start
+                    fused.timestamp_end = context.timestamp_end
+                    fused.url = context.url
+
+                fused.metadata.update(
+                    {
+                        "matched_sources": sorted(matched_sources),
+                        "rrf_score": fused.score,
+                        "rrf_contributions": contributions,
+                    }
+                )
+
+        return sorted(fused_by_key.values(), key=lambda ctx: ctx.score, reverse=True)
 
     def _deduplicate_and_rank(
         self, contexts: list[RetrievedContext], top_k: int
@@ -260,41 +444,20 @@ class HybridRetriever:
             """Normalize content for comparison."""
             return " ".join(text.lower().split())
 
-        def get_word_set(text: str) -> frozenset[str]:
-            """Get word set for similarity comparison."""
-            return frozenset(text.lower().split())
+        def get_word_set(text: str) -> set[str]:
+            """Get a normalized word set for similarity checks."""
+            return set(normalize_content(text).split())
 
-        def get_shingles(words: frozenset[str], k: int = 3) -> set[frozenset[str]]:
-            """
-            Generate k-shingles (word n-grams) for locality-sensitive hashing.
-            This allows O(n) approximate duplicate detection.
-            """
-            word_list = sorted(words)  # Sort for consistent ordering
-            if len(word_list) < k:
-                return {words}
-            shingles = set()
-            for i in range(len(word_list) - k + 1):
-                shingles.add(frozenset(word_list[i : i + k]))
-            return shingles
+        def is_near_duplicate(left: str, right: str) -> bool:
+            """Check near-duplicate content using Jaccard overlap."""
+            left_words = get_word_set(left[:750])
+            right_words = get_word_set(right[:750])
+            if not left_words or not right_words:
+                return False
 
-        def compute_minhash_signature(shingles: set[frozenset[str]], num_hashes: int = 10) -> tuple:
-            """
-            Compute a MinHash signature for fast similarity estimation.
-            Two documents with similar content will have similar signatures.
-            """
-            signature = []
-            for i in range(num_hashes):
-                min_hash = float("inf")
-                for shingle in shingles:
-                    # Use hash with seed for different hash functions
-                    h = hash((i, shingle)) & 0xFFFFFFFF
-                    if h < min_hash:
-                        min_hash = h
-                signature.append(min_hash)
-            return tuple(signature)
-
-        # Build hash buckets for O(n) lookup
-        signature_buckets: dict[tuple, list[RetrievedContext]] = {}
+            overlap = len(left_words & right_words)
+            union = len(left_words | right_words)
+            return union > 0 and (overlap / union) >= 0.9
 
         for ctx in sorted_contexts:
             # Skip if we've seen this exact chunk before
@@ -309,32 +472,14 @@ class HybridRetriever:
             if fingerprint in seen_fingerprints:
                 continue
 
-            # Use hash-based approximate similarity detection (O(1) per item)
-            ctx_words = get_word_set(ctx.content[:500])
-            ctx_shingles = get_shingles(ctx_words)
-            ctx_signature = compute_minhash_signature(ctx_shingles)
-
-            # Check if similar signature exists (approximate match)
-            is_duplicate = False
-            # Check buckets for similar signatures (LSH-style)
-            sig_prefix = ctx_signature[:5]  # Use first 5 hash values as bucket key
-            if sig_prefix in signature_buckets:
-                # Found potential match - do quick verification
-                is_duplicate = True
-
-            if is_duplicate:
+            if any(is_near_duplicate(ctx.content, existing.content) for existing in unique_contexts):
                 continue
 
             # Not a duplicate, add it
             if ctx.chunk_id:
                 seen_chunk_ids.add(ctx.chunk_id)
             seen_fingerprints.add(fingerprint)
-            signature_buckets[sig_prefix] = signature_buckets.get(sig_prefix, []) + [ctx]
             unique_contexts.append(ctx)
-
-            # Early exit if we have enough
-            if len(unique_contexts) >= top_k:
-                break
 
         return unique_contexts[:top_k]
 
@@ -376,6 +521,7 @@ class HybridRetriever:
                     "url": c.url,
                     "timestamp_start": c.timestamp_start,
                     "timestamp_end": c.timestamp_end,
+                    "context_metadata": c.metadata,
                 },
             }
             for c in initial.contexts
@@ -396,7 +542,11 @@ class HybridRetriever:
                 url=r.metadata["url"],
                 timestamp_start=r.metadata["timestamp_start"],
                 timestamp_end=r.metadata["timestamp_end"],
-                metadata={"rerank_score": r.rerank_score, "original_score": r.original_score},
+                metadata={
+                    **json.loads(json.dumps(r.metadata.get("context_metadata", {}))),
+                    "rerank_score": r.rerank_score,
+                    "original_score": r.original_score,
+                },
             )
             for r in reranked
         ]
@@ -409,6 +559,10 @@ class HybridRetriever:
         query: str,
         expand: bool = True,
         rerank: bool = True,
+        use_lexical: bool = True,
+        use_vector: bool = True,
+        use_graph: bool = True,
+        use_web: bool = True,
         document_ids: Optional[list[str]] = None,
         top_k: int = 10,
     ) -> HybridSearchResult:
@@ -419,6 +573,10 @@ class HybridRetriever:
             query: User query
             expand: Enable query expansion
             rerank: Enable reranking
+            use_lexical: Enable lexical search
+            use_vector: Enable vector search
+            use_graph: Enable graph search
+            use_web: Enable web search
             document_ids: Filter to specific documents
             top_k: Number of results
 
@@ -426,11 +584,38 @@ class HybridRetriever:
             Enhanced search results
         """
         # 1. Process and expand query
+        cache_filters = {
+            "expand": expand,
+            "rerank": rerank,
+            "use_lexical": use_lexical,
+            "use_vector": use_vector,
+            "use_graph": use_graph,
+            "use_web": use_web,
+            "document_ids": sorted(document_ids or []),
+            "top_k": top_k,
+        }
+        cached = await cache_manager.queries.get(query, "neural", cache_filters)
+        if cached:
+            return self._deserialize_result(cached)
+
         processed = await self.processor.process_query(query, expand=expand)
         all_queries = [query] + processed["alternatives"]
+        entity_hints = processed["entities"] or processed["keywords"][:3]
 
         # 2. Parallel search for all queries
-        search_tasks = [self.search(q, document_ids=document_ids, top_k=top_k) for q in all_queries]
+        search_tasks = [
+            self.search(
+                q,
+                use_lexical=use_lexical,
+                use_vector=use_vector,
+                use_graph=use_graph,
+                use_web=use_web,
+                entity_hints=entity_hints,
+                document_ids=document_ids,
+                top_k=top_k,
+            )
+            for q in all_queries
+        ]
         results = await asyncio.gather(*search_tasks)
 
         # 3. Merge results
@@ -467,6 +652,7 @@ class HybridRetriever:
                         "url": c.url,
                         "timestamp_start": c.timestamp_start,
                         "timestamp_end": c.timestamp_end,
+                        "context_metadata": c.metadata,
                     },
                 }
                 for c in merged_result.contexts
@@ -485,12 +671,89 @@ class HybridRetriever:
                     url=r.metadata["url"],
                     timestamp_start=r.metadata["timestamp_start"],
                     timestamp_end=r.metadata["timestamp_end"],
-                    metadata={"rerank_score": r.rerank_score, "original_score": r.original_score},
+                    metadata={
+                        **json.loads(json.dumps(r.metadata.get("context_metadata", {}))),
+                        "rerank_score": r.rerank_score,
+                        "original_score": r.original_score,
+                    },
                 )
                 for r in reranked
             ]
 
+        await cache_manager.queries.set(
+            query,
+            self._serialize_result(merged_result),
+            "neural",
+            cache_filters,
+        )
+
         return merged_result
+
+    def _score_graph_entity_match(
+        self, entity_hint: str, matched_entities: list[Entity]
+    ) -> float:
+        """Compute a graph retrieval score based on entity match strength."""
+        normalized_hint = entity_hint.strip().lower()
+        if not normalized_hint:
+            return settings.similarity_threshold
+
+        best_score = 0.55
+        for entity in matched_entities:
+            name = entity.name.lower()
+            aliases = [alias.lower() for alias in entity.aliases]
+            if normalized_hint == name or normalized_hint in aliases:
+                best_score = max(best_score, 1.0)
+            elif normalized_hint in name or name in normalized_hint:
+                best_score = max(best_score, 0.85)
+            elif any(normalized_hint in alias or alias in normalized_hint for alias in aliases):
+                best_score = max(best_score, 0.75)
+        return best_score
+
+    def _serialize_result(self, result: HybridSearchResult) -> dict:
+        """Serialize a search result for cache storage."""
+        return {
+            "query": result.query,
+            "contexts": [
+                {
+                    "content": ctx.content,
+                    "source": ctx.source.value,
+                    "score": ctx.score,
+                    "metadata": ctx.metadata,
+                    "document_id": ctx.document_id,
+                    "chunk_id": ctx.chunk_id,
+                    "page_number": ctx.page_number,
+                    "timestamp_start": ctx.timestamp_start,
+                    "timestamp_end": ctx.timestamp_end,
+                    "url": ctx.url,
+                }
+                for ctx in result.contexts
+            ],
+            "entities": [entity.model_dump(mode="json") for entity in result.entities],
+            "web_answer": result.web_answer,
+        }
+
+    def _deserialize_result(self, payload: dict) -> HybridSearchResult:
+        """Deserialize cached search results."""
+        return HybridSearchResult(
+            query=payload["query"],
+            contexts=[
+                RetrievedContext(
+                    content=item["content"],
+                    source=RetrievalSource(item["source"]),
+                    score=item["score"],
+                    metadata=json.loads(json.dumps(item.get("metadata", {}))),
+                    document_id=item.get("document_id"),
+                    chunk_id=item.get("chunk_id"),
+                    page_number=item.get("page_number"),
+                    timestamp_start=item.get("timestamp_start"),
+                    timestamp_end=item.get("timestamp_end"),
+                    url=item.get("url"),
+                )
+                for item in payload.get("contexts", [])
+            ],
+            entities=[Entity.model_validate(entity) for entity in payload.get("entities", [])],
+            web_answer=payload.get("web_answer"),
+        )
 
 
 # Default instance
