@@ -428,3 +428,76 @@ export const getActivityLog = query({
     return logs;
   },
 });
+
+// ============================================================================
+// NUCLEAR OPTIONS - DATA WIPE
+// ============================================================================
+
+/**
+ * ⚠️ DANGER: WIPE ALL DATA - NO RECOVERY
+ * Deletes all data from all tables instantly.
+ * Use with extreme caution - this is irreversible!
+ * No auth checks - admin only operation
+ */
+//npx convex run admin:wipeAllData
+
+export const wipeAllData = mutation({
+  args: {},
+  handler: async (ctx: any) => {
+    const startTime = Date.now();
+    
+    // List of all tables to wipe (excluding auth tables which should be preserved)
+    const tablesToWipe = [
+      "workspaces",
+      "apiKeys",
+      "userLLMPreferences",
+      "usage",
+      "quotas",
+      "documents",
+      "chunks",
+      "entities",
+      "citations",
+      "jobs",
+      "queries",
+      "queryCache",
+      "graphNodes",
+      "graphEdges",
+      "invitations",
+      "shares",
+      "activityLog",
+      "notifications",
+      "webhooks",
+      "users", // Last - wipe users after everything else
+    ];
+
+    let totalDeleted = 0;
+
+    for (const tableName of tablesToWipe) {
+      try {
+        const records = await ctx.db.query(tableName).collect();
+        
+        // Delete all records in this table
+        for (const record of records) {
+          await ctx.db.delete(record._id);
+          totalDeleted++;
+        }
+        
+        console.log(`✓ Wiped ${tableName}: ${records.length} records deleted`);
+      } catch (error) {
+        console.error(`✗ Error wiping ${tableName}:`, error);
+        throw new Error(`Failed to wipe ${tableName}: ${error}`);
+      }
+    }
+
+    const duration = Date.now() - startTime;
+
+    return {
+      success: true,
+      message: "🔥 ALL DATA WIPED",
+      totalRecordsDeleted: totalDeleted,
+      tablesCleared: tablesToWipe.length,
+      durationMs: duration,
+      timestamp: new Date().toISOString(),
+    };
+  },
+});
